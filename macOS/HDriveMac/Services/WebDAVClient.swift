@@ -83,6 +83,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
     case webdav = "WebDAV (Cloudreve / Nextcloud / NAS)"
     case s3 = "Amazon S3 / MinIO / Cloudflare R2"
     case smb = "SMB (Yerel Ağ / NAS Paylaşımı)"
+    case sftp = "SFTP (SSH Dosya Transferi)"
+    case ftp = "FTP / FTPS"
     
     public var id: String { rawValue }
     
@@ -93,6 +95,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .webdav: return "cloud.fill"
         case .s3: return "cylinder.split.1x2.fill"
         case .smb: return "network"
+        case .sftp: return "terminal.fill"
+        case .ftp: return "server.rack"
         }
     }
 
@@ -103,6 +107,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .webdav: return "WebDAV"
         case .s3: return "Amazon S3"
         case .smb: return "SMB Paylaşımı"
+        case .sftp: return "SFTP (SSH)"
+        case .ftp: return "FTP / FTPS"
         }
     }
 
@@ -112,7 +118,9 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .oneDrive: return "Microsoft 365 & Kişisel OneDrive"
         case .webdav: return "Cloudreve, Nextcloud, ownCloud, NAS"
         case .s3: return "AWS S3, Cloudflare R2, MinIO, Wasabi"
-        case .smb: return "Windows Paylaşımı, Samba, Yerel NAS"
+        case .smb: return "Windows & macOS Paylaşımı, Samba, NAS"
+        case .sftp: return "Linux / VPS / NAS (SSH Parola veya Anahtar)"
+        case .ftp: return "Klasik FTP ve TLS Şifreli FTPS"
         }
     }
 }
@@ -131,10 +139,11 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
     public var clientId: String = ""
     public var clientSecret: String = ""
     public var refreshToken: String = ""
+    public var sshKeyPath: String = ""
     public var isConnected: Bool = true
     
     enum CodingKeys: String, CodingKey {
-        case id, name, serverURL, username, password, autoMountOnStart, storageProtocol, bucketName, region, smbShare, clientId, clientSecret, refreshToken, isConnected
+        case id, name, serverURL, username, password, autoMountOnStart, storageProtocol, bucketName, region, smbShare, clientId, clientSecret, refreshToken, sshKeyPath, isConnected
     }
     
     public init(
@@ -149,6 +158,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         clientId: String = "",
         clientSecret: String = "",
         refreshToken: String = "",
+        sshKeyPath: String = "",
         isConnected: Bool = true
     ) {
         self.name = name
@@ -162,6 +172,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         self.clientId = clientId
         self.clientSecret = clientSecret
         self.refreshToken = refreshToken
+        self.sshKeyPath = sshKeyPath
         self.isConnected = isConnected
     }
     
@@ -180,6 +191,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         clientId = try c.decodeIfPresent(String.self, forKey: .clientId) ?? ""
         clientSecret = try c.decodeIfPresent(String.self, forKey: .clientSecret) ?? ""
         refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
+        sshKeyPath = try c.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
         isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? true
     }
     
@@ -198,6 +210,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         try c.encode(clientId, forKey: .clientId)
         try c.encode(clientSecret, forKey: .clientSecret)
         try c.encode(refreshToken, forKey: .refreshToken)
+        try c.encode(sshKeyPath, forKey: .sshKeyPath)
         try c.encode(isConnected, forKey: .isConnected)
     }
 }
@@ -389,81 +402,244 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
         }
     }
 
-    public var smbVolumeURL: URL? {
+    private var configuredSmbShare: String {
         let rawShare = config.smbShare.trimmingCharacters(in: CharacterSet(charactersIn: " /\\"))
-        let share: String
-        if !rawShare.isEmpty {
-            share = rawShare
-        } else if let u = URL(string: config.serverURL), !u.path.trimmingCharacters(in: CharacterSet(charactersIn: " /")).isEmpty {
-            share = u.lastPathComponent
-        } else {
-            share = ""
+        if !rawShare.isEmpty { return rawShare }
+        var rawURL = config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawURL.lowercased().hasPrefix("smb://") {
+            rawURL = "smb://" + rawURL.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
         }
-        
-        guard !share.isEmpty else { return nil }
-        
-        let candidate = URL(fileURLWithPath: "/Volumes/\(share)")
+        if let u = URL(string: rawURL) {
+            let p = u.path.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+            if !p.isEmpty { return p }
+        }
+        return ""
+    }
+
+    private func resolveSmbTarget(for remotePath: String) -> (share: String, innerPath: String)? {
+        let clean = remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !configuredSmbShare.isEmpty {
+            return (configuredSmbShare, clean)
+        }
+        guard !clean.isEmpty else { return nil }
+        let parts = clean.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let first = parts.first else { return nil }
+        let inner = parts.count > 1 ? String(parts[1]) : ""
+        return (String(first), inner)
+    }
+
+    private var smbMountRoot: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appendingPathComponent("HDriveSMB", isDirectory: true)
+    }
+
+    private func smbCacheMountURL(for share: String, host: String) -> URL {
+        let safeHost = host.replacingOccurrences(of: ":", with: "_")
+        let safeShare = share.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
+        return smbMountRoot.appendingPathComponent("\(safeHost)_\(safeShare)", isDirectory: true)
+    }
+
+    private func isMountPoint(_ url: URL) -> Bool {
+        var dirStat = stat()
+        var parentStat = stat()
+        guard stat(url.path, &dirStat) == 0,
+              stat(url.deletingLastPathComponent().path, &parentStat) == 0 else {
+            return false
+        }
+        return dirStat.st_dev != parentStat.st_dev
+    }
+
+    public func smbVolumeURL(for share: String? = nil) -> URL? {
+        let targetShare = (share ?? configuredSmbShare).trimmingCharacters(in: CharacterSet(charactersIn: " /\\"))
+        guard !targetShare.isEmpty else { return nil }
+
+        if let authStr = buildSmbAuthURLString(), let host = URL(string: authStr)?.host {
+            let cacheMount = smbCacheMountURL(for: targetShare, host: host)
+            if isMountPoint(cacheMount) {
+                return cacheMount
+            }
+        }
+
+        let candidate = URL(fileURLWithPath: "/Volumes/\(targetShare)")
         if FileManager.default.fileExists(atPath: candidate.path) {
             return candidate
         }
-        
+
         if let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) {
             if let match = mounted.first(where: {
                 let name = $0.lastPathComponent.lowercased()
-                let target = share.lowercased()
+                let target = targetShare.lowercased()
                 return name == target || name.hasPrefix(target + "-") || name.hasPrefix(target + " ")
             }) {
                 return match
             }
         }
-        
-        return candidate
+
+        return nil
     }
 
-    public func ensureSmbMounted(completion: @escaping (Result<URL, Error>) -> Void) {
+    public var smbVolumeURL: URL? {
+        smbVolumeURL(for: nil)
+    }
+
+    private func listSmbShares(completion: @escaping (Result<[String], Error>) -> Void) {
         #if os(macOS)
-        if let vol = smbVolumeURL, FileManager.default.fileExists(atPath: vol.path) {
+        guard let authURLString = buildSmbAuthURLString(), let authURL = URL(string: authURLString), let host = authURL.host else {
+            completion(.failure(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Geçersiz SMB sunucu adresi formatı."])))
+            return
+        }
+        let portPart = authURL.port != nil ? ":\(authURL.port!)" : ""
+        let uEnc = config.username.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? config.username
+        let pEnc = config.password.addingPercentEncoding(withAllowedCharacters: .urlPasswordAllowed) ?? config.password
+
+        var candidateSpecs: [([String], String)] = []
+        if !config.username.isEmpty && !config.password.isEmpty {
+            candidateSpecs.append((["view", "-N", "-G", "-f"], "//\(uEnc):\(pEnc)@\(host)\(portPart)"))
+            candidateSpecs.append((["view", "-N", "-G", "-f"], "//.;\(uEnc):\(pEnc)@\(host)\(portPart)"))
+            candidateSpecs.append((["view", "-N", "-g", "-f"], "//\(host)\(portPart)"))
+        } else if !config.username.isEmpty {
+            candidateSpecs.append((["view", "-N", "-G", "-f"], "//\(uEnc)@\(host)\(portPart)"))
+            candidateSpecs.append((["view", "-N", "-g", "-f"], "//\(host)\(portPart)"))
+        } else {
+            candidateSpecs.append((["view", "-N", "-g", "-f"], "//\(host)\(portPart)"))
+            candidateSpecs.append((["view", "-N", "-a", "-f"], "//\(host)\(portPart)"))
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var lastStatus: Int32 = -1
+            var lastErr = ""
+            var outStr = ""
+
+            for (baseArgs, spec) in candidateSpecs {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/smbutil")
+                proc.arguments = baseArgs + [spec]
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    if proc.terminationStatus == 0 {
+                        outStr = out
+                        lastStatus = 0
+                        break
+                    }
+                    lastStatus = proc.terminationStatus
+                    if !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        lastErr = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                } catch {
+                    lastErr = error.localizedDescription
+                }
+            }
+
+            if lastStatus != 0 {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "HDrive", code: Int(lastStatus), userInfo: [NSLocalizedDescriptionKey: lastErr.isEmpty ? "SMB paylaşımları listelenemedi (kod \(lastStatus)). Kullanıcı adı veya parolayı kontrol edin." : lastErr])))
+                }
+                return
+            }
+
+            var shares: [String] = []
+            for rawLine in outStr.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty || line.hasPrefix("Share") || line.hasPrefix("---") || line.hasPrefix("Server ") { continue }
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard cols.count >= 2 else { continue }
+                let shareName = String(cols[0])
+                let shareType = String(cols[1])
+                if shareType.caseInsensitiveCompare("Disk") == .orderedSame && !shareName.hasSuffix("$") {
+                    shares.append(shareName)
+                }
+            }
+            DispatchQueue.main.async {
+                completion(.success(shares))
+            }
+        }
+        #else
+        completion(.failure(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SMB iOS üzerinde desteklenmemektedir."])))
+        #endif
+    }
+
+    public func ensureSmbMounted(share: String? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
+        #if os(macOS)
+        let targetShare = (share ?? configuredSmbShare).trimmingCharacters(in: CharacterSet(charactersIn: " /\\"))
+        guard !targetShare.isEmpty else {
+            completion(.failure(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Bağlanılacak SMB paylaşım adı belirtilmedi."])))
+            return
+        }
+        if let vol = smbVolumeURL(for: targetShare), FileManager.default.fileExists(atPath: vol.path) {
             completion(.success(vol))
             return
         }
         
-        guard let authURL = buildSmbAuthURLString() else {
+        guard let authURLString = buildSmbAuthURLString(), let authURL = URL(string: authURLString), let host = authURL.host else {
             completion(.failure(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Geçersiz SMB sunucu adresi formatı."])))
             return
         }
-        
+
+        let mountPoint = smbCacheMountURL(for: targetShare, host: host)
+        let portPart = authURL.port != nil ? ":\(authURL.port!)" : ""
+        let shareEnc = targetShare.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? targetShare
+        let uEnc = config.username.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? config.username
+        let pEnc = config.password.addingPercentEncoding(withAllowedCharacters: .urlPasswordAllowed) ?? config.password
+
+        var specs: [String] = []
+        if !config.username.isEmpty && !config.password.isEmpty {
+            specs.append("//\(uEnc):\(pEnc)@\(host)\(portPart)/\(shareEnc)")
+        } else if !config.username.isEmpty {
+            specs.append("//\(uEnc)@\(host)\(portPart)/\(shareEnc)")
+        }
+        specs.append("//guest:@\(host)\(portPart)/\(shareEnc)")
+        specs.append("//\(host)\(portPart)/\(shareEnc)")
+
         DispatchQueue.global(qos: .userInitiated).async {
-            let scriptSource = """
-            tell application "Finder"
-                try
-                    mount volume "\(authURL)"
-                    return "SUCCESS"
-                on error errMsg
-                    return errMsg
-                end try
-            end tell
-            """
-            var errInfo: NSDictionary?
-            let appleScript = NSAppleScript(source: scriptSource)
-            let resultDesc = appleScript?.executeAndReturnError(&errInfo)
-            let res = resultDesc?.stringValue ?? ""
-            
-            DispatchQueue.main.async {
-                if res == "SUCCESS" || res.isEmpty || res.contains("already") {
-                    if let vol = self.smbVolumeURL, FileManager.default.fileExists(atPath: vol.path) {
-                        completion(.success(vol))
-                    } else {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                            if let vol = self.smbVolumeURL, FileManager.default.fileExists(atPath: vol.path) {
-                                completion(.success(vol))
-                            } else {
-                                completion(.failure(NSError(domain: "HDrive", code: 500, userInfo: [NSLocalizedDescriptionKey: "SMB birimi Finder'a bağlandı ancak /Volumes altında dizin henüz görünür değil."])))
-                            }
-                        }
+            try? FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+            if self.isMountPoint(mountPoint) {
+                DispatchQueue.main.async { completion(.success(mountPoint)) }
+                return
+            }
+
+            var lastStatus: Int32 = -1
+            var lastErr = ""
+
+            for spec in specs {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/sbin/mount_smbfs")
+                proc.arguments = ["-N", spec, mountPoint.path]
+
+                let errPipe = Pipe()
+                proc.standardOutput = Pipe()
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    if proc.terminationStatus == 0 && self.isMountPoint(mountPoint) {
+                        lastStatus = 0
+                        break
                     }
+                    lastStatus = proc.terminationStatus
+                    let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !errStr.isEmpty { lastErr = errStr }
+                } catch {
+                    lastErr = error.localizedDescription
+                }
+            }
+
+            DispatchQueue.main.async {
+                if lastStatus == 0 {
+                    completion(.success(mountPoint))
                 } else {
-                    let errMsg = errInfo?[NSAppleScript.errorMessage] as? String ?? res
-                    completion(.failure(NSError(domain: "HDrive", code: 500, userInfo: [NSLocalizedDescriptionKey: "SMB bağlantı hatası: \(errMsg)"])))
+                    completion(.failure(NSError(domain: "HDrive", code: Int(lastStatus), userInfo: [NSLocalizedDescriptionKey: lastErr.isEmpty ? "SMB bağlantı hatası (kod \(lastStatus))." : "SMB bağlantı hatası: \(lastErr)"])))
                 }
             }
         }
@@ -537,14 +713,35 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .sftp { SftpFtpClient.testSftp(config: config, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.testFtp(config: config, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
-                switch result {
-                case .success(let volURL):
-                    let share = self.config.smbShare.isEmpty ? volURL.lastPathComponent : self.config.smbShare
-                    completion(true, "✅ SMB Ağ Paylaşımına (\(share)) başarıyla bağlanıldı!")
-                case .failure(let err):
-                    completion(false, "❌ SMB Bağlantı Hatası: \(err.localizedDescription)")
+            if configuredSmbShare.isEmpty {
+                listSmbShares { result in
+                    switch result {
+                    case .success(let shares):
+                        completion(true, "✅ SMB sunucusuna bağlanıldı (\(shares.count) paylaşım bulundu)!")
+                    case .failure(let err):
+                        completion(false, "❌ SMB Bağlantı Hatası: \(err.localizedDescription)")
+                    }
+                }
+            } else {
+                ensureSmbMounted { result in
+                    switch result {
+                    case .success(let volURL):
+                        let share = self.config.smbShare.isEmpty ? volURL.lastPathComponent : self.config.smbShare
+                        completion(true, "✅ SMB Ağ Paylaşımına (\(share)) başarıyla bağlanıldı!")
+                    case .failure(let err):
+                        completion(false, "❌ SMB Bağlantı Hatası: \(err.localizedDescription)")
+                    }
                 }
             }
             return
@@ -610,13 +807,51 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .sftp { SftpFtpClient.listSftp(config: config, at: relativePath, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.listFtp(config: config, at: relativePath, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if configuredSmbShare.isEmpty && cleanRel.isEmpty {
+                listSmbShares { result in
+                    switch result {
+                    case .success(let shares):
+                        let items = shares.map { share in
+                            RemoteFileItem(
+                                id: share,
+                                name: share,
+                                href: share,
+                                isDirectory: true,
+                                size: 0,
+                                modificationDate: nil,
+                                contentType: "httpd/unix-directory",
+                                thumbnailURL: nil
+                            )
+                        }
+                        completion(.success(items))
+                    case .failure(let err):
+                        completion(.failure(err))
+                    }
+                }
+                return
+            }
+
+            guard let target = resolveSmbTarget(for: cleanRel) else {
+                completion(.success([]))
+                return
+            }
+            ensureSmbMounted(share: target.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let targetDir = cleanRel.isEmpty ? volURL : volURL.appendingPathComponent(cleanRel)
+                        let targetDir = target.innerPath.isEmpty ? volURL : volURL.appendingPathComponent(target.innerPath)
                         
                         guard FileManager.default.fileExists(atPath: targetDir.path) else {
                             DispatchQueue.main.async {
@@ -795,17 +1030,30 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .sftp { SftpFtpClient.downloadSftp(config: config, href: href, to: localDestination, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.downloadFtp(config: config, href: href, to: localDestination, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            guard let target = resolveSmbTarget(for: href) else {
+                completion(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Geçersiz SMB dosya yolu."]))
+                return
+            }
+            ensureSmbMounted(share: target.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanHref = href.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let srcURL = volURL.appendingPathComponent(cleanHref)
+                        let srcURL = target.innerPath.isEmpty ? volURL : volURL.appendingPathComponent(target.innerPath)
                         
                         guard FileManager.default.fileExists(atPath: srcURL.path) else {
                             DispatchQueue.main.async {
-                                completion(NSError(domain: "HDrive", code: 404, userInfo: [NSLocalizedDescriptionKey: "Kaynak SMB dosyası bulunamadı: \(cleanHref)"]))
+                                completion(NSError(domain: "HDrive", code: 404, userInfo: [NSLocalizedDescriptionKey: "Kaynak SMB dosyası bulunamadı: \(href)"]))
                             }
                             return
                         }
@@ -1119,13 +1367,26 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
     public func uploadFile(localFileURL: URL, toRemotePath: String, completion: @escaping (Error?) -> Void) {
         if config.storageProtocol == .s3 { s3Operation({ try await $0.upload(localFileURL, key: toRemotePath) }, completion: completion); return }
 
+        if config.storageProtocol == .sftp { SftpFtpClient.uploadSftp(config: config, localFile: localFileURL, toRemotePath: toRemotePath, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.uploadFtp(config: config, localFile: localFileURL, toRemotePath: toRemotePath, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            guard let target = resolveSmbTarget(for: toRemotePath) else {
+                completion(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Yükleme için bir SMB paylaşım klasörü seçin."]))
+                return
+            }
+            ensureSmbMounted(share: target.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanRemote = toRemotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let dstURL = volURL.appendingPathComponent(cleanRemote)
+                        let dstURL = target.innerPath.isEmpty ? volURL : volURL.appendingPathComponent(target.innerPath)
                         do {
                             let parent = dstURL.deletingLastPathComponent()
                             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -1394,13 +1655,26 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
+        if config.storageProtocol == .sftp { SftpFtpClient.createSftpFolder(config: config, at: remotePath, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.createFtpFolder(config: config, at: remotePath, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            guard let target = resolveSmbTarget(for: remotePath) else {
+                completion(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Klasör oluşturmak için bir SMB paylaşımı seçin."]))
+                return
+            }
+            ensureSmbMounted(share: target.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanPath = remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let targetURL = volURL.appendingPathComponent(cleanPath)
+                        let targetURL = target.innerPath.isEmpty ? volURL : volURL.appendingPathComponent(target.innerPath)
                         do {
                             try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
                             DispatchQueue.main.async { completion(nil) }
@@ -1479,13 +1753,26 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
+        if config.storageProtocol == .sftp { SftpFtpClient.deleteSftp(config: config, at: remotePath, isDirectory: isDirectory, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.deleteFtp(config: config, at: remotePath, isDirectory: isDirectory, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            guard let target = resolveSmbTarget(for: remotePath), !target.innerPath.isEmpty else {
+                completion(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Kök SMB paylaşımı silinemez."]))
+                return
+            }
+            ensureSmbMounted(share: target.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanPath = remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let targetURL = volURL.appendingPathComponent(cleanPath)
+                        let targetURL = volURL.appendingPathComponent(target.innerPath)
                         do {
                             if FileManager.default.fileExists(atPath: targetURL.path) {
                                 try FileManager.default.removeItem(at: targetURL)
@@ -1540,15 +1827,29 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
     public func move(from sourcePath: String, to destinationPath: String, overwrite: Bool = false, completion: @escaping (Error?) -> Void) {
         if config.storageProtocol == .s3 { s3Operation({ try await $0.move(sourcePath, to: destinationPath, overwrite: overwrite) }, completion: completion); return }
 
+        if config.storageProtocol == .sftp { SftpFtpClient.renameSftp(config: config, from: sourcePath, to: destinationPath, completion: completion); return }
+        if config.storageProtocol == .ftp { SftpFtpClient.renameFtp(config: config, from: sourcePath, to: destinationPath, completion: completion); return }
+
+
+
+
+
+
+
+
         if config.storageProtocol == .smb {
-            ensureSmbMounted { result in
+            guard let srcTarget = resolveSmbTarget(for: sourcePath),
+                  let dstTarget = resolveSmbTarget(for: destinationPath),
+                  srcTarget.share.caseInsensitiveCompare(dstTarget.share) == .orderedSame else {
+                completion(NSError(domain: "HDrive", code: 400, userInfo: [NSLocalizedDescriptionKey: "SMB taşıma/adlandırma aynı paylaşım içinde olmalıdır."]))
+                return
+            }
+            ensureSmbMounted(share: srcTarget.share) { result in
                 switch result {
                 case .success(let volURL):
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let cleanSrc = sourcePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let cleanDst = destinationPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                        let srcURL = volURL.appendingPathComponent(cleanSrc)
-                        let dstURL = volURL.appendingPathComponent(cleanDst)
+                        let srcURL = volURL.appendingPathComponent(srcTarget.innerPath)
+                        let dstURL = volURL.appendingPathComponent(dstTarget.innerPath)
                         do {
                             if overwrite && FileManager.default.fileExists(atPath: dstURL.path) {
                                 try FileManager.default.removeItem(at: dstURL)
@@ -1703,9 +2004,14 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             }.resume()
             return
         }
-        
+        if config.storageProtocol == .sftp || config.storageProtocol == .ftp {
+            completion(.failure(NSError(domain: "HDrive", code: 404, userInfo: [NSLocalizedDescriptionKey: "SFTP/FTP protokolünde kota bilgisi desteklenmiyor"])))
+            return
+        }
         if config.storageProtocol == .smb {
-            if let quota = getSmbStorageQuota() {
+            if configuredSmbShare.isEmpty {
+                completion(.failure(NSError(domain: "HDrive", code: 404, userInfo: [NSLocalizedDescriptionKey: "Kök SMB görünümünde kota bilgisi yok"])))
+            } else if let quota = getSmbStorageQuota() {
                 let used = max(0, quota.total - quota.free)
                 let q = StorageQuota(usedBytes: used, availableBytes: quota.free)
                 completion(.success(q))

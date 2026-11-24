@@ -6,7 +6,6 @@
 import SwiftUI
 import AVKit
 import PDFKit
-import QuickLook
 
 public struct FileDetailView: View {
     public let file: FileItem

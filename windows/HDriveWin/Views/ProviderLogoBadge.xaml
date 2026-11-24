@@ -78,6 +78,12 @@
                     <Path Fill="#0078D4" Data="M0 0h2311v2310H0zm2564 0h2311v2310H2564zM0 2564h2311v2311H0zm2564 0h2311v2311H2564" />
                 </Canvas>
             </Viewbox>
+
+            <!-- 6. SFTP (SSH) -->
+            <FontIcon x:Name="SFTPLogo" Glyph="&#xE756;" Foreground="#2EA66B" Visibility="Collapsed" />
+
+            <!-- 7. FTP / FTPS -->
+            <FontIcon x:Name="FTPLogo" Glyph="&#xE896;" Foreground="#E08524" Visibility="Collapsed" />
         </Grid>
     </Border>
 </UserControl>

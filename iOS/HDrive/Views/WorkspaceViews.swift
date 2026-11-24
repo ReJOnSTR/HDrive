@@ -170,22 +170,211 @@ public struct FolderSyncView: View {
     @Environment(\.dismiss) private var dismiss
     public init(config: CloudreveServerConfig, remoteRoot: String) { self.config = config; self.remoteRoot = remoteRoot }
     public var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            // Başlık
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Klasör Eşitleme")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(config.name) · \(remoteRoot.isEmpty ? "Kök Klasör" : remoteRoot)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Button("Kapat") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Klasör ve Eşitleme Ayarları Kartı
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder.badge.gearshape")
+                                .font(.system(size: 15))
+                                .foregroundColor(.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Yerel Klasör")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Text(localRoot?.path ?? "Yerel klasör seçilmedi")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(localRoot == nil ? .secondary : .primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                            }
+                            Spacer()
+                            Button("Klasör Seç...") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseDirectories = true
+                                panel.canChooseFiles = false
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    localRoot = url
+                                    engine = nil
+                                    rows = []
+                                    UserDefaults.standard.set(url.path, forKey: preferenceKey)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 12) {
+                            Text("Hariç Tutulanlar")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 120, alignment: .leading)
+                            TextField("Hariç tutulanlar (; ile ayırın)", text: $exclusions)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: exclusions) { _, _ in engine = nil; rows = [] }
+                        }
+
+                        HStack(spacing: 12) {
+                            Text("Çakışma Kararı")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 120, alignment: .leading)
+                            Picker("", selection: $policy) {
+                                ForEach(FolderSyncPolicy.allCases, id: \.self) { Text($0.rawValue) }
+                            }
+                            .labelsHidden()
+                        }
+
+                        Toggle("Bu ekran açıkken her dakika otomatik eşitle", isOn: $automatic)
+                            .font(.system(size: 12.5))
+                        Text("Otomatik turda çakışmalar atlanır ve silmeler otomatik yayılmaz. Pencereyi kapatmak otomatik eşitlemeyi durdurur.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(NSColor.controlBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+                    // Durum & Değişiklik Listesi Kartı
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            if busy {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "info.circle.fill")
+                                    .foregroundColor(.accentColor)
+                            }
+                            Text(message)
+                                .font(.caption)
+                                .foregroundColor(.primary)
+                                .textSelection(.enabled)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
+
+                        let pendingRows = rows.filter { $0.action != .none }
+                        if pendingRows.isEmpty {
+                            VStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.system(size: 24))
+                                    .foregroundColor(.secondary.opacity(0.6))
+                                Text(engine == nil ? "Değişiklikleri görmek için tarama başlatın." : "Tüm dosyalar güncel.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 150)
+                            .background(Color(NSColor.textBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(pendingRows.enumerated()), id: \.element.id) { idx, row in
+                                        HStack(spacing: 10) {
+                                            Image(systemName: row.action == .conflict ? "exclamationmark.triangle.fill" : (row.action == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill"))
+                                                .foregroundColor(row.action == .conflict ? .orange : (row.action == .upload ? .blue : .green))
+                                                .font(.system(size: 13))
+                                            Text(row.relativePath)
+                                                .font(.system(size: 12))
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Spacer()
+                                            Text(row.action == .conflict ? "Çakışma" : (row.action == .upload ? "Yüklenecek" : "İndirilecek"))
+                                                .font(.caption2)
+                                                .fontWeight(.medium)
+                                                .foregroundColor(row.action == .conflict ? .orange : .secondary)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(idx % 2 == 0 ? Color.clear : Color.primary.opacity(0.025))
+                                    }
+                                }
+                            }
+                            .frame(height: 170)
+                            .background(Color(NSColor.textBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(NSColor.controlBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                }
+                .padding(20)
+            }
+
+            Divider()
+
+            // Alt Eylem Çubuğu
+            HStack(spacing: 10) {
+                Button(L10n.text("Değişiklikleri Tara")) {
+                    Task { await scan() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy || localRoot == nil)
+
+                Spacer()
+
+                Button("Kapat") { dismiss() }
+                    .buttonStyle(.bordered)
+
+                Button(L10n.text("Seçilen Kararla Eşitle")) {
+                    Task { await apply(policy) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || engine == nil || rows.isEmpty)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(Color(NSColor.windowBackgroundColor))
+        }
+        .frame(width: 620, height: 560)
+        .onAppear(perform: setup)
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                if automatic && !busy { await scan(); if engine != nil { await apply(.skip) } }
+            }
+        }
+        #else
         NavigationStack {
             List {
                 Section(L10n.text("Eşitleme Klasörleri")) {
                     Text("Bulut: " + config.name + " · seçili klasör")
                     Text(localRoot?.path ?? "Yerel klasör seçilmedi").font(.caption).textSelection(.enabled)
-                    #if os(macOS)
-                    Button(L10n.text("Yerel Klasör Seç")) {
-                        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            localRoot = url; engine = nil; rows = []
-                            UserDefaults.standard.set(url.path, forKey: preferenceKey)
-                        }
-                    }
-                    #else
                     Text("Yerel kopyalar HDrive Dosyaları / Eşitleme altında tutulur.").font(.caption).foregroundStyle(.secondary)
-                    #endif
                     TextField("Hariç tutulanlar (; ile ayırın)", text: $exclusions)
                         .onChange(of: exclusions) { _, _ in engine = nil; rows = [] }
                     Picker("Çakışma kararı", selection: $policy) { ForEach(FolderSyncPolicy.allCases, id: \.self) { Text($0.rawValue) } }
@@ -219,8 +408,6 @@ public struct FolderSyncView: View {
                     }
                 }
         }
-        #if os(macOS)
-        .frame(minWidth: 600, minHeight: 500)
         #endif
     }
     private var preferenceKey: String { "HDrive.Sync." + OfflineStore.identity(config) + S3Signing.hash(remoteRoot) }

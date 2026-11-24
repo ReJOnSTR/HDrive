@@ -190,43 +190,115 @@ public sealed partial class MainWindow
         var token = cancellation.Token;
         var busy = false;
         FolderSynchronizer? engine = null; List<SyncRow> rows = new();
-        var panel = new StackPanel { Spacing = 12, MinWidth = 450 };
-        var local = new TextBlock { Text = "Yerel klasör seçilmedi", TextWrapping = TextWrapping.Wrap };
+
+        var cardBg = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+        var cardStroke = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+
+        var subtitleText = new TextBlock
+        {
+            Text = $"{account.Name} · {(string.IsNullOrEmpty(remoteRoot) ? "Kök Klasör" : remoteRoot)}",
+            FontSize = 12,
+            Opacity = 0.75,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        var local = new TextBlock { Text = "Yerel klasör seçilmedi", TextWrapping = TextWrapping.Wrap, FontSize = 12.5, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center };
+        var choose = new Button { Content = "Klasör Seç..." };
+        var localRow = new Grid { ColumnSpacing = 10 };
+        localRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        localRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(local, 0);
+        Grid.SetColumn(choose, 1);
+        localRow.Children.Add(local);
+        localRow.Children.Add(choose);
+
         var exclusions = new TextBox { Header = "Hariç tutulanlar (; ile ayırın)", Text = ".git/**;node_modules/**;*.tmp;*.part" };
-        var policy = new ComboBox { Header = "Çakışma kararı", ItemsSource = new[] { "Çakışmaları Atla", "Yereli Kullan", "Bulutu Kullan", "İkisini Koru" }, SelectedIndex = 0 };
-        var automatic = new CheckBox { Content = "Bu ekran açıkken her dakika eşitle" };
-        var status = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 220,
-            Text = "Önce değişiklikleri tarayın. Otomatik turda çakışmalar atlanır; silmeler otomatik yayılmaz." };
-        var choose = new Button { Content = "Yerel Klasör Seç" };
+        var policy = new ComboBox { Header = "Çakışma kararı", ItemsSource = new[] { "Çakışmaları Atla", "Yereli Kullan", "Bulutu Kullan", "İkisini Koru" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var automatic = new CheckBox { Content = "Bu ekran açıkken her dakika otomatik eşitle" };
+        var autoHint = new TextBlock { Text = "Otomatik turda çakışmalar atlanır; silmeler otomatik yayılmaz. Pencereyi kapatmak otomatik eşitlemeyi durdurur.", FontSize = 11.5, Opacity = 0.65, TextWrapping = TextWrapping.Wrap };
+
+        var settingsCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14),
+            Background = cardBg,
+            BorderBrush = cardStroke,
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "Yerel Klasör", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.75 },
+                    localRow,
+                    exclusions,
+                    policy,
+                    automatic,
+                    autoHint
+                }
+            }
+        };
+
+        var statusBar = new InfoBar
+        {
+            IsOpen = true,
+            IsClosable = false,
+            Severity = InfoBarSeverity.Informational,
+            Message = "Önce değişiklikleri tarayın. Otomatik turda çakışmalar atlanır; silmeler otomatik yayılmaz."
+        };
+        var changesList = new ListView { Height = 170, SelectionMode = ListViewSelectionMode.None };
         var preview = new Button { Content = "Değişiklikleri Tara" };
-        var apply = new Button { Content = "Seçilen Kararla Eşitle", IsEnabled = false };
+        var apply = new Button { Content = "Seçilen Kararla Eşitle", IsEnabled = false, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { preview, apply } };
+
+        var statusCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14),
+            Background = cardBg,
+            BorderBrush = cardStroke,
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Spacing = 10, Children = { actionsRow, statusBar, changesList } }
+        };
+
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         void SetBusy(bool value) {
             busy = value;
             preview.IsEnabled = choose.IsEnabled = exclusions.IsEnabled = policy.IsEnabled = !value;
             apply.IsEnabled = !value && engine != null && rows.Any(row => row.Action != SyncAction.None);
         }
+        void RefreshRowsUi()
+        {
+            changesList.Items.Clear();
+            foreach (var r in rows.Where(row => row.Action != SyncAction.None))
+            {
+                changesList.Items.Add($"{r.Action} · {r.RelativePath}");
+            }
+        }
         async Task RunAsync(bool applyChanges, bool automaticCycle) {
             if (busy || token.IsCancellationRequested) return;
-            if (localRoot == null) { if (!automaticCycle) status.Text = "Önce yerel klasörü seçin."; return; }
+            if (localRoot == null) { if (!automaticCycle) { statusBar.Severity = InfoBarSeverity.Warning; statusBar.Message = "Önce yerel klasörü seçin."; } return; }
             var owner = CloudreveManager.Instance.Servers.FirstOrDefault(server => server.Id == account.Id && server.IsConnected && WebDAVClient.StorageIdentity(server) == identity);
-            if (owner == null) { timer.Stop(); automatic.IsChecked = false; status.Text = "Eşitleme durdu: hesabı yeniden bağlayın."; return; }
+            if (owner == null) { timer.Stop(); automatic.IsChecked = false; statusBar.Severity = InfoBarSeverity.Error; statusBar.Message = "Eşitleme durdu: hesabı yeniden bağlayın."; return; }
             SetBusy(true);
             try {
                 if (!applyChanges || automaticCycle) {
                     engine = new FolderSynchronizer(new WebDAVClient(owner), localRoot, remoteRoot, exclusions.Text);
                     rows = await engine.PreviewAsync(token);
-                    status.Text = string.Join("\n", rows.Where(row => row.Action != SyncAction.None).Select(row => row.Action + " · " + row.RelativePath));
-                    if (string.IsNullOrEmpty(status.Text)) status.Text = "Klasörler eşit.";
+                    RefreshRowsUi();
+                    var changeCount = rows.Count(r => r.Action != SyncAction.None);
+                    statusBar.Severity = InfoBarSeverity.Informational;
+                    statusBar.Message = changeCount == 0 ? "Klasörler eşit. Değişiklik bulunamadı." : $"{changeCount} değişiklik bulundu.";
                 }
                 if (applyChanges && engine != null) {
                     var decision = automaticCycle ? SyncConflictPolicy.Skip : (SyncConflictPolicy)policy.SelectedIndex;
                     var errors = await engine.ApplyAsync(rows, decision, token);
-                    status.Text = errors.Count == 0 ? "Eşitleme tamamlandı. Çakışmalar ve silmeler karar için bekletilir." : string.Join("\n", errors);
-                    engine = null; rows.Clear();
+                    statusBar.Severity = errors.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Error;
+                    statusBar.Message = errors.Count == 0 ? "Eşitleme tamamlandı. Çakışmalar ve silmeler karar için bekletilir." : string.Join("\n", errors);
+                    engine = null; rows.Clear(); RefreshRowsUi();
                 }
             } catch (OperationCanceledException) { }
-            catch (Exception error) { status.Text = error.Message; engine = null; rows.Clear(); }
+            catch (Exception error) { statusBar.Severity = InfoBarSeverity.Error; statusBar.Message = error.Message; engine = null; rows.Clear(); RefreshRowsUi(); }
             finally { SetBusy(false); }
         }
         choose.Click += async (_, _) => {
@@ -236,20 +308,23 @@ public sealed partial class MainWindow
                 var picker = new Windows.Storage.Pickers.FolderPicker(); picker.FileTypeFilter.Add("*");
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
                 var folder = await picker.PickSingleFolderAsync(); if (folder == null || token.IsCancellationRequested) return;
-                localRoot = folder.Path; local.Text = localRoot; engine = null; rows.Clear();
-            } catch (Exception error) { status.Text = error.Message; }
+                localRoot = folder.Path; local.Text = localRoot; engine = null; rows.Clear(); RefreshRowsUi();
+            } catch (Exception error) { statusBar.Severity = InfoBarSeverity.Error; statusBar.Message = error.Message; }
             finally { SetBusy(false); }
         };
-        exclusions.TextChanged += (_, _) => { engine = null; rows.Clear(); apply.IsEnabled = false; };
+        exclusions.TextChanged += (_, _) => { engine = null; rows.Clear(); RefreshRowsUi(); apply.IsEnabled = false; };
         preview.Click += async (_, _) => await RunAsync(false, false);
         apply.Click += async (_, _) => await RunAsync(true, false);
         timer.Tick += async (_, _) => { if (automatic.IsChecked == true) await RunAsync(true, true); };
         automatic.Checked += (_, _) => timer.Start();
         automatic.Unchecked += (_, _) => timer.Stop();
-        panel.Children.Add(new TextBlock { Text = account.Name + " · seçili bulut klasörü" });
-        foreach (var element in new FrameworkElement[] { local, choose, exclusions, policy, automatic,
-            new TextBlock { Text = "Ekranı kapatmak otomatik eşitlemeyi durdurur.", TextWrapping = TextWrapping.Wrap }, preview, apply, status }) panel.Children.Add(element);
-        var dialog = new ContentDialog { Title = "Klasör Eşitleme", CloseButtonText = "Kapat", Content = new ScrollViewer { Content = panel, MaxHeight = 550 }, XamlRoot = Content.XamlRoot };
+
+        var panel = new StackPanel { Spacing = 12, Width = 520 };
+        panel.Children.Add(subtitleText);
+        panel.Children.Add(settingsCard);
+        panel.Children.Add(statusCard);
+
+        var dialog = new ContentDialog { Title = "Klasör Eşitleme", CloseButtonText = "Kapat", Content = new ScrollViewer { Content = panel, MaxHeight = 560 }, XamlRoot = Content.XamlRoot };
         dialog.Closed += (_, _) => { timer.Stop(); cancellation.Cancel(); };
         try { await dialog.ShowAsync(); }
         finally { timer.Stop(); cancellation.Cancel(); }

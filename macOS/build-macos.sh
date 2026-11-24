@@ -16,7 +16,7 @@ hdrive_sources=(
   iOS/HDrive/Models/StorageSecurity.swift iOS/HDrive/Models/S3Storage.swift
   iOS/HDrive/Server/BonjourPublisher.swift iOS/HDrive/Server/WebDAVHandler.swift
   iOS/HDrive/Server/WebDAVServer.swift iOS/HDrive/Server/WebDashboardEmbeddedAssets.swift
-  macOS/HDriveMac/Services/WebDAVClient.swift macOS/HDriveMac/Services/CloudreveManager.swift
+  macOS/HDriveMac/Services/WebDAVClient.swift macOS/HDriveMac/Services/SftpFtpClient.swift macOS/HDriveMac/Services/CloudreveManager.swift
   macOS/HDriveMac/Services/TransferManager.swift macOS/HDriveMac/Services/BonjourBrowser.swift
   macOS/HDriveMac/Services/AppUpdateService.swift macOS/HDriveMac/Views/AppUpdatesView.swift
   macOS/HDriveMac/Services/ExplorerSearch.swift macOS/HDriveMac/Views/FileDragSource.swift

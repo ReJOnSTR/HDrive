@@ -6,11 +6,12 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
-import QuickLook
-import QuickLookUI
 import Network
-import PDFKit
 import ObjectiveC
+
+private final class MarqueeBoundsStore {
+    var bounds: [String: CGRect] = [:]
+}
 
 struct FileItemBoundsPreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
@@ -307,7 +308,6 @@ public enum ExplorerToolbarItemId: String, CaseIterable, Identifiable, Codable {
     case upload = "upload"                   // Dosya Yükle
     case download = "download"               // Dosya İndir
     case refresh = "refresh"                 // Yenile
-    case quickLook = "quickLook"             // Hızlı Bakış
     case getInfo = "getInfo"                 // Bilgi Ver
     case delete = "delete"                   // Sil
     case transferQueue = "transferQueue"     // Transferler
@@ -325,7 +325,6 @@ public enum ExplorerToolbarItemId: String, CaseIterable, Identifiable, Codable {
         case .upload: return "Yükle"
         case .download: return "İndir"
         case .refresh: return "Yenile"
-        case .quickLook: return "Hızlı Bakış"
         case .getInfo: return "Bilgi Ver"
         case .delete: return "Sil"
         case .transferQueue: return "Transferler"
@@ -343,7 +342,6 @@ public enum ExplorerToolbarItemId: String, CaseIterable, Identifiable, Codable {
         case .upload: return "Bilgisayarınızdan buluta yeni dosya yükle"
         case .download: return "Seçili dosyayı bilgisayarınıza indir"
         case .refresh: return "Mevcut dizindeki dosya listesini yeniden yükle"
-        case .quickLook: return "Seçili dosyayı Hızlı Bakış ile önizle"
         case .getInfo: return "Seçili dosyanın boyut ve konum özelliklerini göster"
         case .delete: return "Seçili dosya veya klasörleri sil"
         case .transferQueue: return "Aktif yükleme ve indirme kuyruğunu göster"
@@ -361,7 +359,6 @@ public enum ExplorerToolbarItemId: String, CaseIterable, Identifiable, Codable {
         case .upload: return "arrow.up.circle.fill"
         case .download: return "arrow.down.circle"
         case .refresh: return "arrow.clockwise"
-        case .quickLook: return "eye"
         case .getInfo: return "info.circle"
         case .delete: return "trash"
         case .transferQueue: return "tray.and.arrow.down"
@@ -558,9 +555,10 @@ public struct NativeExplorerView: View {
     @State private var selectedFileID: String? = nil
     @State private var selectedFileIDs: Set<String> = []
     @State private var hoveredFileID: String? = nil
-    @State private var quickLookURL: URL? = nil
     @State private var renamingFileID: String? = nil
     @State private var renamingText: String = ""
+    @State private var showBatchRenameSheet: Bool = false
+    @State private var batchRenameTargets: [RemoteFileItem] = []
     @State private var lastClickTime: Date = Date.distantPast
     @State private var lastClickedFileID: String? = nil
     
@@ -568,7 +566,7 @@ public struct NativeExplorerView: View {
     @State private var marqueeRect: CGRect? = nil
     @State private var isDraggingMarquee: Bool = false
     @State private var marqueeInitialSelection: Set<String> = []
-    @State private var fileItemBounds: [String: CGRect] = [:]
+    @State private var boundsStore = MarqueeBoundsStore()
     
     // Sabitlenen Favori Klasörler & Kenar Çubuğu
     @State private var pinnedFolders: [PinnedFolder] = []
@@ -585,8 +583,11 @@ public struct NativeExplorerView: View {
     
     // Sistem Panosu (Kopyala / Kes / Yapıştır)
     @State private var copiedRemoteItems: [RemoteFileItem] = []
+    @State private var copiedSourceServer: CloudreveServerConfig? = nil
     @State private var isClipboardCut: Bool = false
     @State private var lastExportedLocalPaths: Set<String> = []
+    @State private var lastExportedChangeCount: Int = -1
+    @State private var isPreparingClipboard: Bool = false
     
     // Depolama Kotası & Derin Arama (Deep Search)
     @State private var storageQuotas: [UUID: StorageQuota] = [:]
@@ -655,6 +656,10 @@ public struct NativeExplorerView: View {
             loadFolderColors()
             if let first = tabs.first {
                 activeTabID = first.id
+                if tabs[0].serverId == nil, let active = manager.activeServer {
+                    tabs[0].serverId = active.id
+                    tabs[0].title = active.name
+                }
             }
             if manager.activeServer == nil {
                 self.files = []
@@ -677,6 +682,11 @@ public struct NativeExplorerView: View {
                 isLoading = false
                 directoryError = nil
                 self.files = []
+                return
+            }
+            if let activeTab = tabs.first(where: { $0.id == activeTabID }),
+               activeTab.serverId == newServerID {
+                loadStorageQuota()
                 return
             }
             // Yeni sunucu aktif olduğunda (bağlantı kaydedilince) dosyaları yükle
@@ -746,7 +756,7 @@ public struct NativeExplorerView: View {
                 if showPreviewPane {
                     Divider()
                     previewPaneSideView
-                        .frame(width: min(320, max(190, available.size.width * 0.38)))
+                        .frame(width: min(540, max(320, available.size.width * 0.48)))
                         .frame(maxHeight: .infinity)
                         .background(Color(NSColor.windowBackgroundColor))
                         .layoutPriority(1)
@@ -772,8 +782,21 @@ public struct NativeExplorerView: View {
                 toolbarDisplayModeRaw: $toolbarDisplayModeRaw
             )
         }
+        .sheet(isPresented: $showBatchRenameSheet) {
+            BatchRenameSheetView(
+                items: batchRenameTargets,
+                currentPath: currentPath,
+                server: manager.activeServer,
+                onComplete: {
+                    showBatchRenameSheet = false
+                    loadDirectory(at: currentPath)
+                },
+                onCancel: {
+                    showBatchRenameSheet = false
+                }
+            )
+        }
         .searchable(text: $searchText, isPresented: $isSearchPresented, placement: .toolbar, prompt: "Ara...")
-        .quickLookPreview($quickLookURL)
         .background(keyboardShortcutsOverlay)
         .onReceive(NotificationCenter.default.publisher(for: .exitSearchRequested)) { _ in
             exitSearch()
@@ -863,19 +886,6 @@ public struct NativeExplorerView: View {
                 }
                 .disabled(selectedFileID == nil && selectedFileIDs.isEmpty)
                 .help("Seçili Dosyaları İndir")
-                .contextMenu { toolbarContextMenu }
-            }
-            
-            if isToolbarItemEnabled(.quickLook) {
-                Button(action: {
-                    if let selID = selectedFileID, let file = files.first(where: { $0.id == selID }), !file.isDirectory {
-                        triggerQuickLook(for: file)
-                    }
-                }) {
-                    Label("Hızlı Bakış", systemImage: "eye")
-                }
-                .disabled(selectedFileID == nil)
-                .help("Hızlı Bakış (Boşluk)")
                 .contextMenu { toolbarContextMenu }
             }
             
@@ -1416,16 +1426,6 @@ public struct NativeExplorerView: View {
                         }
                         return nil
                     }
-                }
-                
-                // Boşluk tuşu: Metin düzenlenmiyorken Hızlı Bakış (QuickLook) aç / kapat
-                if event.keyCode == 49 {
-                    if quickLookURL != nil {
-                        quickLookURL = nil
-                    } else if let selID = selectedFileID, let file = files.first(where: { $0.id == selID }), !file.isDirectory {
-                        triggerQuickLook(for: file)
-                    }
-                    return nil
                 }
                 
                 let flags = event.modifierFlags
@@ -2339,13 +2339,6 @@ public struct NativeExplorerView: View {
                     .padding(20)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            clearSelection()
-                        }
-                )
             } else {
                 // LİSTE GÖRÜNÜMÜ (Finder List View Gibi)
                 GeometryReader { geo in
@@ -2367,71 +2360,66 @@ public struct NativeExplorerView: View {
                     }
                 }
                 .frame(minWidth: 150, maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            clearSelection()
-                        }
-                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
+        .contentShape(Rectangle())
+        .contextMenu {
+            if manager.activeServer != nil {
+                emptyAreaContextMenu
+            }
+        }
         .coordinateSpace(name: "ExplorerFileArea")
         .onPreferenceChange(FileItemBoundsPreferenceKey.self) { bounds in
-            self.fileItemBounds = bounds
+            boundsStore.bounds = bounds
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .named("ExplorerFileArea"))
-                .onChanged { value in
-                    if !isDraggingMarquee {
-                        let hitAnyFile = fileItemBounds.values.contains { $0.contains(value.startLocation) }
-                        if hitAnyFile { return }
-                        isDraggingMarquee = true
-                        let flags = NSEvent.modifierFlags
-                        if flags.contains(.command) || flags.contains(.shift) {
-                            marqueeInitialSelection = selectedFileIDs
-                        } else {
-                            marqueeInitialSelection = []
-                            selectedFileIDs = []
-                        }
+        .background(
+            ExplorerMarqueeRepresentable(
+                canStartAt: { point, flags in
+                    guard manager.activeServer != nil, !isLoading, !filteredFiles.isEmpty || !selectedFileIDs.isEmpty || selectedFileID != nil else {
+                        return false
                     }
-                    
-                    let start = value.startLocation
-                    let current = value.location
-                    let rect = CGRect(
-                        x: min(start.x, current.x),
-                        y: min(start.y, current.y),
-                        width: abs(current.x - start.x),
-                        height: abs(current.y - start.y)
-                    )
+                    if flags.contains(.option) { return true }
+                    return !boundsStore.bounds.values.contains { $0.contains(point) }
+                },
+                onEmptyDown: { flags in
+                    let isExtend = flags.contains(.command) || flags.contains(.shift)
+                    if isExtend {
+                        marqueeInitialSelection = selectedFileIDs
+                    } else {
+                        marqueeInitialSelection = []
+                        clearSelection()
+                    }
+                },
+                onDrag: { rect, flags in
+                    isDraggingMarquee = true
                     marqueeRect = rect
-                    
-                    let flags = NSEvent.modifierFlags
-                    let isCommand = flags.contains(.command) || flags.contains(.shift)
-                    
+                    let isExtend = flags.contains(.command) || flags.contains(.shift)
                     var intersected: Set<String> = []
-                    for (id, bounds) in fileItemBounds {
+                    for (id, bounds) in boundsStore.bounds {
                         if rect.intersects(bounds) {
                             intersected.insert(id)
                         }
                     }
-                    
-                    if isCommand {
-                        selectedFileIDs = marqueeInitialSelection.symmetricDifference(intersected)
-                    } else {
-                        selectedFileIDs = intersected
+                    let nextSelection = isExtend ? marqueeInitialSelection.symmetricDifference(intersected) : intersected
+                    if selectedFileIDs != nextSelection {
+                        selectedFileIDs = nextSelection
+                        selectedFileID = nextSelection.first
                     }
-                    selectedFileID = selectedFileIDs.first
-                }
-                .onEnded { _ in
+                },
+                onEnd: {
                     isDraggingMarquee = false
                     marqueeRect = nil
                     marqueeInitialSelection = []
                 }
+            )
         )
         .onDrop(of: [.fileURL, .text, .plainText], isTargeted: $isFileAreaDropTargeted) { providers in
+            if FileDragView.isInternalDragging {
+                isFileAreaDropTargeted = false
+                return false
+            }
             handleDroppedFiles(providers, targetFolder: nil)
             return true
         }
@@ -2449,7 +2437,7 @@ public struct NativeExplorerView: View {
                     .allowsHitTesting(false)
                 }
                 
-                if isFileAreaDropTargeted {
+                if isFileAreaDropTargeted && !FileDragView.isInternalDragging {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10)
                             .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
@@ -2468,6 +2456,47 @@ public struct NativeExplorerView: View {
                 }
             }
         )
+    }
+
+    @ViewBuilder
+    private var emptyAreaContextMenu: some View {
+        Button(action: { showingNewFolderAlert = true }) {
+            Label("Yeni Klasör", systemImage: "folder.badge.plus")
+        }
+
+        Button(action: { uploadFile() }) {
+            Label("Dosya Yükle...", systemImage: "arrow.up.doc")
+        }
+
+        Divider()
+
+        Button(action: { pasteFiles() }) {
+            Label("Yapıştır (⌘V)", systemImage: "doc.on.clipboard")
+        }
+
+        Button(action: {
+            selectedFileIDs = Set(filteredFiles.map { $0.id })
+            selectedFileID = filteredFiles.first?.id
+        }) {
+            Label("Tümünü Seç (⌘A)", systemImage: "checkmark.square")
+        }
+        .disabled(filteredFiles.isEmpty)
+
+        Divider()
+
+        Button(action: { loadDirectory(at: currentPath) }) {
+            Label("Yenile", systemImage: "arrow.clockwise")
+        }
+
+        Button(action: { showFolderSync = true }) {
+            Label("Bu Klasörü Eşitle...", systemImage: "arrow.triangle.2.circlepath")
+        }
+
+        Divider()
+
+        Button(action: { isGridView.toggle() }) {
+            Label(isGridView ? "Liste Görünümüne Geç" : "Izgara Görünümüne Geç", systemImage: isGridView ? "list.bullet" : "square.grid.2x2")
+        }
     }
     
     private func gridItemBackground(for file: RemoteFileItem, isSelected: Bool, isHovered: Bool) -> some View {
@@ -2637,11 +2666,17 @@ public struct NativeExplorerView: View {
                     handleFilePress(file)
                 }
             },
-            perform: {}
+            perform: {
+                let flags = NSEvent.modifierFlags
+                if !flags.contains(.command) && !flags.contains(.shift) && selectedFileIDs.count > 1 && selectedFileIDs.contains(file.id) {
+                    selectedFileIDs = [file.id]
+                    selectedFileID = file.id
+                }
+            }
         )
         .background(FileDragSource(selection: { dragSelection(for: file) }, onError: { error in
             statusAlertMessage = "Sürükleme tamamlanamadı: " + error.localizedDescription
-        }))
+        }, isBlocked: { isDraggingMarquee }))
         .background(
             GeometryReader { geo in
                 Color.clear.preference(
@@ -2666,6 +2701,23 @@ public struct NativeExplorerView: View {
         return HStack(spacing: 0) {
             ForEach(visibleCols, id: \.id) { col in
                 fileCellView(file: file, col: col, isSelected: isSelected, isRenaming: isRenaming)
+                    .background(
+                        Group {
+                            if col == .name {
+                                FileDragSource(selection: { dragSelection(for: file) }, onError: { error in
+                                    statusAlertMessage = "Sürükleme tamamlanamadı: " + error.localizedDescription
+                                }, isBlocked: { isDraggingMarquee })
+                            }
+                        }
+                    )
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: FileItemBoundsPreferenceKey.self,
+                                value: col == .name ? [file.id: geo.frame(in: .named("ExplorerFileArea"))] : [:]
+                            )
+                        }
+                    )
                 
                 // Header ile birebir aynı hizalama (splitter payı: 10 pt)
                 Spacer().frame(width: 10)
@@ -2696,17 +2748,12 @@ public struct NativeExplorerView: View {
                     handleFilePress(file)
                 }
             },
-            perform: {}
-        )
-        .background(FileDragSource(selection: { dragSelection(for: file) }, onError: { error in
-            statusAlertMessage = "Sürükleme tamamlanamadı: " + error.localizedDescription
-        }))
-        .background(
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: FileItemBoundsPreferenceKey.self,
-                    value: [file.id: geo.frame(in: .named("ExplorerFileArea"))]
-                )
+            perform: {
+                let flags = NSEvent.modifierFlags
+                if !flags.contains(.command) && !flags.contains(.shift) && selectedFileIDs.count > 1 && selectedFileIDs.contains(file.id) {
+                    selectedFileIDs = [file.id]
+                    selectedFileID = file.id
+                }
             }
         )
         .contextMenu {
@@ -2861,9 +2908,6 @@ public struct NativeExplorerView: View {
                     Label("Google Web Editöründe Aç", systemImage: "globe")
                 }
             }
-            Button(action: { triggerQuickLook(for: file) }) {
-                Label("Görüntüle (Hızlı Bakış)", systemImage: "eye")
-            }
         } else {
             Button(action: { handleDoubleClick(file) }) {
                 Label("Klasörü Aç", systemImage: "folder")
@@ -2956,6 +3000,17 @@ public struct NativeExplorerView: View {
         }
         
         if selectedFileIDs.count > 1 {
+            Button(action: {
+                batchRenameTargets = filteredFiles.filter { selectedFileIDs.contains($0.id) }
+                if !batchRenameTargets.isEmpty {
+                    showBatchRenameSheet = true
+                }
+            }) {
+                Label("\(selectedFileIDs.count) Ögeyi Toplu Yeniden Adlandır...", systemImage: "pencil.and.list.clipboard")
+            }
+            Button(action: { archiveSelectedAsZip() }) {
+                Label("\(selectedFileIDs.count) Ögeyi ZIP Olarak Arşivle...", systemImage: "doc.zipper")
+            }
             Divider()
             Button(action: { downloadSelectedFiles() }) {
                 Label("\(selectedFileIDs.count) Ögeyi İndirilenlere Kaydet...", systemImage: "square.and.arrow.down.on.square")
@@ -2964,6 +3019,14 @@ public struct NativeExplorerView: View {
                 Label("\(selectedFileIDs.count) Ögeyi Sil", systemImage: "trash")
             }
         } else {
+            Button(action: { archiveItemsAsZip([file]) }) {
+                Label("ZIP Olarak Arşivle...", systemImage: "doc.zipper")
+            }
+            if !file.isDirectory && file.name.lowercased().hasSuffix(".zip") {
+                Button(action: { extractRemoteZip(file) }) {
+                    Label("Buraya Çıkar...", systemImage: "archivebox")
+                }
+            }
             Button(role: .destructive, action: { deleteFile(file) }) {
                 Label("Sil (⌘⌫)", systemImage: "trash")
             }
@@ -3172,10 +3235,6 @@ public struct NativeExplorerView: View {
         }
         if showPreviewPane && selectedFileID == nil {
             selectedFileID = filteredFiles.first?.id
-            if let first = filteredFiles.first, (first.isImage || first.thumbnailURL != nil), let server = manager.activeServer {
-                let client = WebDAVClient(config: server)
-                previewManager.loadThumbnail(for: first, client: client)
-            }
         }
         if showPreviewPane {
             ensureWindowWidthForPreview()
@@ -3186,29 +3245,6 @@ public struct NativeExplorerView: View {
         // The preview now adapts to available space without resizing the user's window.
     }
 
-    private func triggerQuickLook(for file: RemoteFileItem) {
-        if file.isDirectory { return }
-        recordRecentAccess(for: file)
-        
-        // 1. Yerel dosya zaten var mı?
-        if let local = previewManager.resolvedLocalURL(for: file) {
-            self.quickLookURL = local
-            return
-        }
-        
-        // 2. Yoksa önizleme için indirip Quick Look aç
-        guard let server = manager.activeServer else { return }
-        let client = WebDAVClient(config: server)
-        
-        previewManager.ensureLocalFile(file: file, client: client) { localURL in
-            if let url = localURL {
-                DispatchQueue.main.async {
-                    self.quickLookURL = url
-                }
-            }
-        }
-    }
-    
     private func loadDirectory(at path: String) {
         searchTask?.cancel(); searchGeneration = UUID(); isDeepSearching = false; searchError = nil
         isDeepSearchEnabled = false; deepSearchResults = []
@@ -3217,6 +3253,7 @@ public struct NativeExplorerView: View {
         let tabID = activeTabID
         directoryError = nil
         self.files = []
+        self.boundsStore.bounds = [:]
         self.selectedFileID = nil
         self.selectedFileIDs = []
         
@@ -3376,10 +3413,6 @@ public struct NativeExplorerView: View {
     private func addNewTab(server: CloudreveServerConfig? = nil, path: String = "") {
         saveCurrentTabState()
         let targetServer = server ?? manager.activeServer
-        if let ts = targetServer, manager.activeServer?.id != ts.id {
-            manager.setActiveServer(ts)
-            loadPinnedFolders()
-        }
         let tabTitle = path.isEmpty ? (targetServer?.name ?? "Bulut Sürücüsü") : folderTitle(for: path)
         let newTab = ExplorerTab(
             serverId: targetServer?.id,
@@ -3391,6 +3424,11 @@ public struct NativeExplorerView: View {
         )
         tabs.append(newTab)
         activeTabID = newTab.id
+
+        if let ts = targetServer, manager.activeServer?.id != ts.id {
+            manager.setActiveServer(ts)
+            loadPinnedFolders()
+        }
         
         currentPath = path
         pathHistory = [path]
@@ -3407,11 +3445,6 @@ public struct NativeExplorerView: View {
         }
         
         saveCurrentTabState()
-        if manager.activeServer?.id != server.id {
-            manager.setActiveServer(server)
-            loadPinnedFolders()
-        }
-        
         // Aktif sekmenin hesabını ve başlığını doğrudan seçilen hesaba geçir
         if let idx = tabs.firstIndex(where: { $0.id == activeTabID }) {
             tabs[idx].serverId = server.id
@@ -3420,6 +3453,11 @@ public struct NativeExplorerView: View {
             tabs[idx].history = [""]
             tabs[idx].historyIndex = 0
             tabs[idx].selectedFileID = nil
+        }
+
+        if manager.activeServer?.id != server.id {
+            manager.setActiveServer(server)
+            loadPinnedFolders()
         }
         
         currentPath = ""
@@ -3654,9 +3692,6 @@ public struct NativeExplorerView: View {
         let file = filteredFiles[newIdx]
         selectedFileIDs = [file.id]
         selectedFileID = file.id
-        if quickLookURL != nil && !file.isDirectory {
-            triggerQuickLook(for: file)
-        }
     }
 
     private func selectNextFile() {
@@ -3666,9 +3701,6 @@ public struct NativeExplorerView: View {
         let file = filteredFiles[newIdx]
         selectedFileIDs = [file.id]
         selectedFileID = file.id
-        if quickLookURL != nil && !file.isDirectory {
-            triggerQuickLook(for: file)
-        }
     }
 
     private func expandSelectionUp() {
@@ -3699,9 +3731,9 @@ public struct NativeExplorerView: View {
     }
     
     private func clearSelection() {
-        selectedFileIDs.removeAll()
-        selectedFileID = nil
-        renamingFileID = nil
+        if !selectedFileIDs.isEmpty { selectedFileIDs.removeAll() }
+        if selectedFileID != nil { selectedFileID = nil }
+        if renamingFileID != nil { renamingFileID = nil }
     }
     
     private func startRenaming(_ file: RemoteFileItem) {
@@ -3874,23 +3906,177 @@ public struct NativeExplorerView: View {
         exportSelectedFilesToClipboard(isCut: true)
     }
 
+    private func archiveSelectedAsZip() {
+        let targets = filteredFiles.filter { selectedFileIDs.contains($0.id) || selectedFileID == $0.id }
+        guard !targets.isEmpty else { return }
+        archiveItemsAsZip(targets)
+    }
+
+    private func archiveItemsAsZip(_ targets: [RemoteFileItem]) {
+        guard !targets.isEmpty, let server = manager.activeServer else { return }
+        let defaultName = targets.count == 1
+            ? "\((targets[0].name as NSString).deletingPathExtension).zip"
+            : "Arsiv-\(Int(Date().timeIntervalSince1970)).zip"
+
+        let alert = NSAlert()
+        alert.messageText = "ZIP Olarak Arşivle"
+        alert.informativeText = "\(targets.count) öge sıkıştırılıp mevcut klasöre yüklenecek."
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.stringValue = defaultName
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Arşivle")
+        alert.addButton(withTitle: "İptal")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        var zipName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if zipName.isEmpty { zipName = defaultName }
+        if !zipName.lowercased().hasSuffix(".zip") { zipName += ".zip" }
+
+        let client = WebDAVClient(config: server)
+        let targetFolder = currentPath
+        self.dragDropStatus = "'\(zipName)' hazırlanıyor..."
+        Task {
+            do {
+                let localURLs = try await FileExportService.prepare(targets, client: client)
+                let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hdrive_zip_\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+
+                let stageDir = tempDir.appendingPathComponent("stage")
+                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                for src in localURLs {
+                    let dst = stageDir.appendingPathComponent(src.lastPathComponent)
+                    try? FileManager.default.copyItem(at: src, to: dst)
+                }
+
+                let zipURL = tempDir.appendingPathComponent(zipName)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                proc.currentDirectoryURL = stageDir
+                proc.arguments = ["-r", "-q", zipURL.path, "."]
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else {
+                    throw NSError(domain: "HDrive", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "ZIP arşivi oluşturulamadı."])
+                }
+
+                let cleanBase = targetFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let remoteZipPath = cleanBase.isEmpty ? zipName : "\(cleanBase)/\(zipName)"
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    client.uploadFile(localFileURL: zipURL, toRemotePath: remoteZipPath) { err in
+                        if let err = err { cont.resume(throwing: err) } else { cont.resume() }
+                    }
+                }
+                await MainActor.run {
+                    self.dragDropStatus = "✓ '\(zipName)' oluşturuldu"
+                    SyncLogManager.shared.log("ZIP arşivi oluşturuldu: \(zipName)")
+                    loadDirectory(at: currentPath)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                        if self.dragDropStatus?.hasPrefix("✓") == true { self.dragDropStatus = nil }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.dragDropStatus = nil
+                    statusAlertMessage = "ZIP arşivleme başarısız: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func extractRemoteZip(_ file: RemoteFileItem) {
+        guard let server = manager.activeServer else { return }
+        let client = WebDAVClient(config: server)
+        let targetFolder = currentPath
+        self.dragDropStatus = "'\(file.name)' çıkarılıyor..."
+        Task {
+            do {
+                let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("hdrive_unzip_\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+
+                let localZip = tempDir.appendingPathComponent(file.name)
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    client.downloadFile(href: file.href, to: localZip, progress: { _ in }) { err in
+                        if let err = err { cont.resume(throwing: err) } else { cont.resume() }
+                    }
+                }
+
+                let extractDir = tempDir.appendingPathComponent("out")
+                try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+                proc.arguments = ["-o", "-q", localZip.path, "-d", extractDir.path]
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else {
+                    throw NSError(domain: "HDrive", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "ZIP arşivi açılamadı."])
+                }
+
+                try await uploadExtractedDirectory(localDir: extractDir, remoteBase: targetFolder, client: client)
+                await MainActor.run {
+                    self.dragDropStatus = "✓ '\(file.name)' çıkarıldı"
+                    SyncLogManager.shared.log("ZIP çıkarıldı: \(file.name)")
+                    loadDirectory(at: currentPath)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                        if self.dragDropStatus?.hasPrefix("✓") == true { self.dragDropStatus = nil }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.dragDropStatus = nil
+                    statusAlertMessage = "ZIP çıkarma başarısız: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func uploadExtractedDirectory(localDir: URL, remoteBase: String, client: WebDAVClient) async throws {
+        let fm = FileManager.default
+        let items = try fm.contentsOfDirectory(at: localDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+        let cleanBase = remoteBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for item in items {
+            let name = item.lastPathComponent
+            if name == "__MACOSX" { continue }
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let remotePath = cleanBase.isEmpty ? name : "\(cleanBase)/\(name)"
+            if isDir {
+                try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    client.createFolder(at: remotePath) { _ in cont.resume() }
+                }
+                try await uploadExtractedDirectory(localDir: item, remoteBase: remotePath, client: client)
+            } else {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    client.uploadFile(localFileURL: item, toRemotePath: remotePath) { err in
+                        if let err = err { cont.resume(throwing: err) } else { cont.resume() }
+                    }
+                }
+            }
+        }
+    }
+
     private func exportSelectedFilesToClipboard(isCut: Bool) {
         let targets = filteredFiles.filter { selectedFileIDs.contains($0.id) || selectedFileID == $0.id }
         guard !targets.isEmpty, let server = manager.activeServer else { return }
         isClipboardCut = isCut
         copiedRemoteItems = targets
+        copiedSourceServer = server
+        isPreparingClipboard = true
+        lastExportedLocalPaths = []
         let client = WebDAVClient(config: server)
         self.dragDropStatus = "\(targets.count) öğe panoya hazırlanıyor..."
         Task {
             do {
                 let localURLs = try await FileExportService.prepare(targets, client: client)
                 await MainActor.run {
+                    isPreparingClipboard = false
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     if pasteboard.writeObjects(localURLs as [NSURL]) {
                         pasteboard.setPropertyList(localURLs.map { $0.path }, forType: NSPasteboard.PasteboardType("NSFilenamesPboardType"))
                         pasteboard.setString(localURLs.map { $0.path }.joined(separator: "\n"), forType: .string)
                         lastExportedLocalPaths = Set(localURLs.map { $0.standardizedFileURL.path })
+                        lastExportedChangeCount = pasteboard.changeCount
                         self.dragDropStatus = "✓ \(localURLs.count) öğe panoya \(isCut ? "kesildi" : "kopyalandı")"
                         SyncLogManager.shared.log("\(localURLs.count) öğe içeriğiyle panoya \(isCut ? "kesildi" : "kopyalandı").")
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
@@ -3903,6 +4089,7 @@ public struct NativeExplorerView: View {
                 }
             } catch {
                 await MainActor.run {
+                    isPreparingClipboard = false
                     self.dragDropStatus = nil
                     statusAlertMessage = "\(isCut ? "Kesme" : "Kopyalama") tamamlanamadı: " + error.localizedDescription
                 }
@@ -3912,10 +4099,15 @@ public struct NativeExplorerView: View {
     
     private func pasteFiles() {
         guard let server = manager.activeServer else { return }
-        let client = WebDAVClient(config: server)
+        let destClient = WebDAVClient(config: server)
+        let destFolder = currentPath
         
-        // 1. Finder / Masaüstü vb. dışarıdan panoya kopyalanan dosyaları kontrol et (HDrive'ın kendi dışa aktardığı kopyalar hariç)
-        if let fileURLs = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !fileURLs.isEmpty {
+        // 1. Finder / Masaüstü vb. dışarıdan panoya kopyalanan dosyaları kontrol et
+        let currentChangeCount = NSPasteboard.general.changeCount
+        let isInternalHDrivePaste = !copiedRemoteItems.isEmpty && (isPreparingClipboard || currentChangeCount == lastExportedChangeCount)
+        if !isInternalHDrivePaste,
+           let fileURLs = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !fileURLs.isEmpty {
             let pasteboardPaths = Set(fileURLs.map { $0.standardizedFileURL.path })
             let isInternalExport = !copiedRemoteItems.isEmpty && !lastExportedLocalPaths.isEmpty && pasteboardPaths.isSubset(of: lastExportedLocalPaths)
             if !isInternalExport {
@@ -3923,7 +4115,7 @@ public struct NativeExplorerView: View {
                 let group = DispatchGroup()
                 for url in fileURLs {
                     group.enter()
-                    uploadLocalItemRecursively(localURL: url, remoteBaseDir: currentPath, client: client) {
+                    uploadLocalItemRecursively(localURL: url, remoteBaseDir: destFolder, client: destClient) {
                         group.leave()
                     }
                 }
@@ -3936,24 +4128,30 @@ public struct NativeExplorerView: View {
             }
         }
         
-        // 2. HDrive içi kesme / kopyalama
+        // 2. HDrive içi kesme / kopyalama (aynı sunucu veya sekmeler/sunucular arası)
         if !copiedRemoteItems.isEmpty {
+            let sourceServer = copiedSourceServer ?? server
+            let sourceClient = WebDAVClient(config: sourceServer)
+            let isSameServer = (sourceServer.id == server.id)
+
             isLoading = true
             let group = DispatchGroup()
             for item in copiedRemoteItems {
                 group.enter()
-                let dest = currentPath.isEmpty ? item.name : "\(currentPath)/\(item.name)"
-                if isClipboardCut {
-                    client.move(from: item.href, to: dest) { moveErr in
+                let cleanDestBase = destFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let dest = cleanDestBase.isEmpty ? item.name : "\(cleanDestBase)/\(item.name)"
+
+                if isSameServer && isClipboardCut {
+                    destClient.move(from: item.href, to: dest) { moveErr in
                         if moveErr == nil {
                             group.leave()
                         } else {
                             Task {
                                 do {
-                                    let prepared = try await FileExportService.prepare([item], client: client)
+                                    let prepared = try await FileExportService.prepare([item], client: sourceClient)
                                     if let local = prepared.first {
-                                        self.uploadLocalItemRecursively(localURL: local, remoteBaseDir: self.currentPath, client: client) {
-                                            client.delete(at: item.href) { _ in
+                                        self.uploadLocalItemRecursively(localURL: local, remoteBaseDir: destFolder, client: destClient) {
+                                            sourceClient.delete(at: item.href, isDirectory: item.isDirectory) { _ in
                                                 group.leave()
                                             }
                                         }
@@ -3964,16 +4162,16 @@ public struct NativeExplorerView: View {
                             }
                         }
                     }
-                } else {
-                    client.copy(from: item.href, to: dest) { copyErr in
+                } else if isSameServer {
+                    destClient.copy(from: item.href, to: dest) { copyErr in
                         if copyErr == nil {
                             group.leave()
                         } else {
                             Task {
                                 do {
-                                    let prepared = try await FileExportService.prepare([item], client: client)
+                                    let prepared = try await FileExportService.prepare([item], client: sourceClient)
                                     if let local = prepared.first {
-                                        self.uploadLocalItemRecursively(localURL: local, remoteBaseDir: self.currentPath, client: client) {
+                                        self.uploadLocalItemRecursively(localURL: local, remoteBaseDir: destFolder, client: destClient) {
                                             group.leave()
                                         }
                                     } else { group.leave() }
@@ -3983,12 +4181,33 @@ public struct NativeExplorerView: View {
                             }
                         }
                     }
+                } else {
+                    // Farklı sunucular/sekmeler arası kopyalama veya taşıma
+                    Task {
+                        do {
+                            let prepared = try await FileExportService.prepare([item], client: sourceClient)
+                            if let local = prepared.first {
+                                self.uploadLocalItemRecursively(localURL: local, remoteBaseDir: destFolder, client: destClient) {
+                                    if self.isClipboardCut {
+                                        sourceClient.delete(at: item.href, isDirectory: item.isDirectory) { _ in
+                                            group.leave()
+                                        }
+                                    } else {
+                                        group.leave()
+                                    }
+                                }
+                            } else { group.leave() }
+                        } catch {
+                            group.leave()
+                        }
+                    }
                 }
             }
             group.notify(queue: .main) {
                 isLoading = false
                 if isClipboardCut {
                     copiedRemoteItems.removeAll()
+                    copiedSourceServer = nil
                     lastExportedLocalPaths.removeAll()
                     isClipboardCut = false
                 }
@@ -4002,13 +4221,9 @@ public struct NativeExplorerView: View {
     private func dragSelection(for file: RemoteFileItem) -> FileDragSelection? {
         guard let server = manager.activeServer else { return nil }
         let selected = selectedFileIDs.contains(file.id) || selectedFileID == file.id
-        let targets: [RemoteFileItem]
-        if selected {
-            let list = filteredFiles.filter { selectedFileIDs.contains($0.id) || selectedFileID == $0.id }
-            targets = list.isEmpty ? [file] : list
-        } else {
-            targets = [file]
-        }
+        guard selected else { return nil }
+        let list = filteredFiles.filter { selectedFileIDs.contains($0.id) || selectedFileID == $0.id }
+        let targets = list.isEmpty ? [file] : list
         return FileDragSelection(files: targets, client: WebDAVClient(config: server))
     }
 
@@ -4493,136 +4708,158 @@ public struct NativeExplorerView: View {
         }
     }
     
-    private func loadPreviewIfNeeded(for file: RemoteFileItem) {
+    private func loadPreviewIfNeeded(for file: RemoteFileItem, forceLarge: Bool = false) {
         guard let server = manager.activeServer, !file.isDirectory else { return }
         let client = WebDAVClient(config: server)
         if file.isImage || file.thumbnailURL != nil {
             previewManager.loadThumbnail(for: file, client: client)
         }
-        if !file.isImage && file.size < 25 * 1024 * 1024 && previewManager.resolvedLocalURL(for: file) == nil {
+        if (forceLarge || file.size <= 50 * 1024 * 1024) && previewManager.cachedLocalURLs[file.id] == nil {
             previewManager.ensureLocalFile(file: file, client: client) { _ in }
         }
     }
 
-    // MARK: - Canlı ve Çok Sayfalı Önizleme Bölmesi (Full Preview Pane)
+    // MARK: - Detay ve Önizleme Bölmesi (Quick Look ile Tüm Türler)
     private func previewPaneView(_ file: RemoteFileItem) -> some View {
-        VStack(spacing: 0) {
-            // Üst Başlık Çubuğu: Sade Dosya Adı ve Sayfa Sayısı
+        let localPreviewURL = previewManager.cachedLocalURLs[file.id] ?? previewManager.resolvedLocalURL(for: file)
+        let isDownloading = previewManager.loadingPreviewIDs.contains(file.id)
+        let didFail = previewManager.failedPreviewIDs.contains(file.id)
+
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(nsImage: FileIconProvider.shared.icon(for: file.name, isDirectory: file.isDirectory, size: 16, contentType: file.contentType))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 16, height: 16)
-                
+                fileIconView(for: file, iconSize: 20, displayWidth: 16, displayHeight: 16)
+
                 Text(file.name)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                
+
                 Spacer()
-                
-                if file.isPDF, let localURL = previewManager.resolvedLocalURL(for: file),
-                   let doc = PDFDocument(url: localURL) {
-                    Text("\(doc.pageCount) sayfa")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.12))
-                        .cornerRadius(4)
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
-            
+
             Divider()
-            
-            // Tam Tuval İçerik Önizlemesi (Çok Sayfalı PDF / Görsel / QuickLook / Kod)
-            ZStack {
+
+            // Tam Boyutlu Önizleme Alanı
+            Group {
                 if file.isDirectory {
                     VStack(spacing: 12) {
-                        Image(nsImage: FileIconProvider.shared.icon(for: file.name, isDirectory: true, size: 128))
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 96, height: 96)
+                        Spacer()
+                        fileIconView(for: file, iconSize: 128, displayWidth: 88, displayHeight: 88)
                             .shadow(color: Color.black.opacity(0.10), radius: 6, y: 3)
                         Text(file.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.secondary)
+                            .font(.system(size: 13, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                        Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if file.isPDF, let localURL = previewManager.resolvedLocalURL(for: file) {
-                    // PDFKit: Çok sayfalı kesintisiz dikey kaydırmalı tam PDF önizlemesi
-                    PDFRepresentableView(url: localURL)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if file.isImage, let img = previewManager.cachedImages[file.id] {
-                    // Tam boyutlu görsel önizleme (Kaydırılabilir)
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(nsImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity)
-                            .shadow(color: Color.black.opacity(0.10), radius: 6, y: 3)
-                            .padding(8)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let localURL = previewManager.resolvedLocalURL(for: file) {
-                    // Diğer tüm belgeler için QuickLook (Word, Excel, Metin vs. çok sayfalı kaydırma)
-                    QuickLookRepresentable(url: localURL)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let img = previewManager.cachedImages[file.id] {
-                    // Bulut küçük resmi hazırsa, arka planda tam dosya inerken göster
-                    VStack(spacing: 8) {
-                        Image(nsImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: 320)
-                            .cornerRadius(6)
-                            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 3)
-                            .padding(12)
-                        
-                        if previewManager.loadingPreviewIDs.contains(file.id) {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .scaleEffect(0.7)
-                                Text("Tüm sayfalar yükleniyor...")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
+                } else if let previewURL = localPreviewURL {
+                    Group {
+                        if file.isPDF {
+                            ScrollablePDFPreviewView(url: previewURL)
+                        } else {
+                            QuickLookPreviewView(url: previewURL)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if previewManager.loadingPreviewIDs.contains(file.id) {
+                    .background(Color(NSColor.textBackgroundColor))
+                } else if let thumbImg = previewManager.cachedImages[file.id] {
+                    Image(nsImage: thumbImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(12)
+                } else if isDownloading {
                     VStack(spacing: 10) {
+                        Spacer()
                         ProgressView()
-                            .scaleEffect(0.9)
-                        Text("Önizleme hazırlanıyor...")
+                            .controlSize(.regular)
+                        Text("Önizleme yükleniyor...")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if file.size > 50 * 1024 * 1024 {
+                    VStack(spacing: 10) {
+                        Spacer()
+                        fileIconView(for: file, iconSize: 72, displayWidth: 56, displayHeight: 56)
+                        Text("Dosya otomatik önizleme için çok büyük (\(file.formattedSize)).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                        Button("Yine de Önizle") {
+                            loadPreviewIfNeeded(for: file, forceLarge: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if didFail {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        fileIconView(for: file, iconSize: 72, displayWidth: 56, displayHeight: 56)
+                        Text("Önizleme indirilemedi.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Button("Tekrar Dene") {
+                            loadPreviewIfNeeded(for: file, forceLarge: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(spacing: 12) {
-                        Image(nsImage: FileIconProvider.shared.icon(for: file.name, isDirectory: false, size: 128, contentType: file.contentType))
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 96, height: 96)
+                        Spacer()
+                        fileIconView(for: file, iconSize: 128, displayWidth: 88, displayHeight: 88)
                             .shadow(color: Color.black.opacity(0.10), radius: 6, y: 3)
-                        
-                        Button("Önizlemeyi Yükle") {
-                            guard let server = manager.activeServer else { return }
-                            let client = WebDAVClient(config: server)
-                            previewManager.ensureLocalFile(file: file, client: client) { _ in }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            // Alt Kompakt Bilgi ve Açma Çubuğu
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(file.kindDescription)
+                        .lineLimit(1)
+                    Text("·")
+                    Text(file.formattedSize)
+                    if let modDate = file.modificationDate {
+                        Text("·")
+                        Text(dateFormatter.string(from: modDate))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let tag = tagForFile(file) {
+                        tagPillView(tag, fontSize: 10, dotSize: 6)
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+                Button(action: { handleDoubleClick(file) }) {
+                    Label(file.isDirectory ? "Klasörü Aç" : "Varsayılan Uygulamayla Aç", systemImage: file.isDirectory ? "folder" : "arrow.up.forward.app")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -4837,6 +5074,8 @@ private struct ProviderFallbackIcon: View {
         case .s3: return "cylinder.split.1x2.fill"
         case .webdav: return "server.rack"
         case .smb: return "network"
+        case .sftp: return "terminal.fill"
+        case .ftp: return "arrow.up.arrow.down.circle.fill"
         }
     }
 
@@ -4847,6 +5086,8 @@ private struct ProviderFallbackIcon: View {
         case .s3: return Color(red: 0.89, green: 0.32, blue: 0.25)
         case .webdav: return Color(red: 0.0, green: 0.51, blue: 0.79)
         case .smb: return Color(red: 0.0, green: 0.47, blue: 0.84)
+        case .sftp: return Color(red: 0.18, green: 0.65, blue: 0.42)
+        case .ftp: return Color(red: 0.88, green: 0.52, blue: 0.14)
         }
     }
 
@@ -5125,6 +5366,7 @@ public struct HDriveSettingsView: View {
     @State private var bucketName: String = ""
     @State private var region: String = "us-east-1"
     @State private var smbShare: String = ""
+    @State private var sshKeyPath: String = ""
     @State private var clientId: String = ""
     @State private var clientSecret: String = ""
     @State private var refreshToken: String = ""
@@ -5582,58 +5824,12 @@ public struct HDriveSettingsView: View {
                             .textFieldStyle(.roundedBorder)
                     }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "antenna.radiowaves.left.and.right")
-                                .font(.system(size: 11))
-                                .foregroundColor(.accentColor)
-                            Text("Yerel Ağdaki WebDAV Sunucuları (Bonjour)")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Button(action: { bonjour.startSearching() }) {
-                                Label(bonjour.isSearching ? "Taranıyor..." : "Yeniden Tara", systemImage: "arrow.clockwise")
-                                    .font(.system(size: 11))
-                            }
-                            .buttonStyle(.borderless)
-                        }
-
-                        if bonjour.discoveredDevices.isEmpty {
-                            Text(bonjour.isSearching ? "Yerel ağdaki WebDAV servisleri aranıyor..." : "Yerel ağda yayın yapan WebDAV sunucusu bulunamadı.")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                        } else {
-                            ForEach(bonjour.discoveredDevices) { device in
-                                Button(action: {
-                                    serverName = device.name
-                                    serverURL = device.connectionURL
-                                }) {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "server.rack")
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.accentColor)
-                                        Text(device.name)
-                                            .font(.system(size: 12, weight: .medium))
-                                        Text("(\(device.connectionURL))")
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                        Spacer()
-                                        Text("Seç")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundColor(.accentColor)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(Color.accentColor.opacity(0.08))
-                                    .cornerRadius(6)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                    .onAppear { bonjour.startSearching() }
-                    .onDisappear { bonjour.stopSearching() }
+                    lanDiscoverySection(
+                        kind: .webdav,
+                        title: "Yerel Ağdaki WebDAV Sunucuları (Bonjour)",
+                        searchingText: "Yerel ağdaki WebDAV servisleri aranıyor...",
+                        emptyText: "Yerel ağda yayın yapan WebDAV sunucusu bulunamadı."
+                    )
                 } else if storageProtocol == .s3 {
                     HStack {
                         Text("S3 Uç Noktası (Endpoint)")
@@ -5703,6 +5899,89 @@ public struct HDriveSettingsView: View {
 
                     HStack {
                         Text("Şifre (Opsiyonel)")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        SecureField("Şifre", text: $password)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    lanDiscoverySection(
+                        kind: .smb,
+                        title: "Yerel Ağdaki Windows / macOS Bilgisayarları",
+                        searchingText: "Yerel ağdaki paylaşımı açık Windows / macOS cihazları aranıyor...",
+                        emptyText: "Yerel ağda paylaşımı açık Windows / macOS cihazı bulunamadı."
+                    )
+                }
+
+                if storageProtocol == .sftp {
+                    Divider()
+
+                    HStack {
+                        Text("Sunucu Adresi (Host)")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        TextField("sftp://192.168.1.50:22 veya host", text: $serverURL)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack {
+                        Text("Kullanıcı Adı")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        TextField("root / ubuntu", text: $username)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack {
+                        Text("Şifre (Opsiyonel)")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        SecureField("SSH Şifresi (anahtar kullanıyorsanız boş bırakın)", text: $password)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack {
+                        Text("SSH Özel Anahtarı")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        TextField("~/.ssh/id_ed25519 (Opsiyonel)", text: $sshKeyPath)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Seç...") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = false
+                            panel.allowsMultipleSelection = false
+                            panel.showsHiddenFiles = true
+                            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
+                            if panel.runModal() == .OK, let url = panel.url {
+                                sshKeyPath = url.path
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if storageProtocol == .ftp {
+                    Divider()
+
+                    HStack {
+                        Text("FTP / FTPS Adresi")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        TextField("ftp://sunucu:21 veya ftps://sunucu:990", text: $serverURL)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack {
+                        Text("Kullanıcı Adı")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 140, alignment: .leading)
+                        TextField("anonymous veya kullanıcı", text: $username)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack {
+                        Text("Şifre")
                             .font(.system(size: 13, weight: .medium))
                             .frame(width: 140, alignment: .leading)
                         SecureField("Şifre", text: $password)
@@ -5856,6 +6135,63 @@ public struct HDriveSettingsView: View {
     }
     
     // MARK: - Yardımcı Metotlar
+    @ViewBuilder
+    private func lanDiscoverySection(kind: DiscoveryKind, title: String, searchingText: String, emptyText: String) -> some View {
+        let devices = bonjour.discoveredDevices.filter { $0.kind == kind }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: kind == .smb ? "desktopcomputer" : "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 11))
+                    .foregroundColor(.accentColor)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button(action: { bonjour.startSearching(kind: kind) }) {
+                    Label(bonjour.isSearching ? "Taranıyor..." : "Yeniden Tara", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if devices.isEmpty {
+                Text(bonjour.isSearching ? searchingText : emptyText)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(devices) { device in
+                    Button(action: {
+                        serverName = device.name
+                        serverURL = device.connectionURL
+                    }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: kind == .smb ? "desktopcomputer" : "server.rack")
+                                .font(.system(size: 12))
+                                .foregroundColor(.accentColor)
+                            Text(device.name)
+                                .font(.system(size: 12, weight: .medium))
+                            Text("(\(device.connectionURL))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text("Seç")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.accentColor)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.08))
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.top, 4)
+        .onAppear { bonjour.startSearching(kind: kind) }
+        .onDisappear { bonjour.stopSearching() }
+    }
+
     private func selectServer(_ server: CloudreveServerConfig) {
         selectedServerID = server.id
         serverName = server.name
@@ -5866,6 +6202,7 @@ public struct HDriveSettingsView: View {
         bucketName = server.bucketName
         region = server.region
         smbShare = server.smbShare
+        sshKeyPath = server.sshKeyPath
         clientId = server.clientId
         clientSecret = server.clientSecret
         refreshToken = server.refreshToken
@@ -5887,6 +6224,7 @@ public struct HDriveSettingsView: View {
         bucketName = ""
         region = "us-east-1"
         smbShare = ""
+        sshKeyPath = ""
         username = ""
         password = ""
         clientId = ""
@@ -5907,6 +6245,10 @@ public struct HDriveSettingsView: View {
             serverURL = "https://s3.amazonaws.com"
         case .smb:
             serverURL = "smb://"
+        case .sftp:
+            serverURL = "sftp://"
+        case .ftp:
+            serverURL = "ftp://"
         }
         testResult = nil
         connectionMode = .edit(isNew: true)
@@ -6187,6 +6529,7 @@ public struct HDriveSettingsView: View {
         cfg.bucketName = bucketName.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.region = region.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.smbShare = smbShare.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.sshKeyPath = sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.clientId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.clientSecret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.refreshToken = refreshToken
@@ -6234,6 +6577,7 @@ public struct HDriveSettingsView: View {
         cfg.bucketName = bucketName.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.region = region.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.smbShare = smbShare.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.sshKeyPath = sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.clientId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.clientSecret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         
@@ -6249,6 +6593,268 @@ public struct HDriveSettingsView: View {
 public typealias CloudreveSettingsSheet = HDriveSettingsView
 
 
+
+// MARK: - Toplu Yeniden Adlandırma Sayfası (Batch Rename)
+struct BatchRenameSheetView: View {
+    enum RenameMode: String, CaseIterable, Identifiable {
+        case replace = "Bul ve Değiştir"
+        case prefixSuffix = "Ön Ek / Son Ek"
+        case sequential = "Sıralı Numaralandırma"
+        var id: String { rawValue }
+    }
+
+    let items: [RemoteFileItem]
+    let currentPath: String
+    let server: CloudreveServerConfig?
+    let onComplete: () -> Void
+    let onCancel: () -> Void
+
+    @State private var mode: RenameMode = .replace
+    @State private var findText: String = ""
+    @State private var replaceText: String = ""
+    @State private var prefixText: String = ""
+    @State private var suffixText: String = ""
+    @State private var baseName: String = "Dosya"
+    @State private var startNumber: Int = 1
+    @State private var isRunning: Bool = false
+    @State private var errorMessage: String? = nil
+
+    private func previewName(for item: RemoteFileItem, index: Int) -> String {
+        let ns = item.name as NSString
+        let ext = item.isDirectory ? "" : ns.pathExtension
+        let stem = item.isDirectory ? item.name : ns.deletingPathExtension
+        let dotExt = ext.isEmpty ? "" : ".\(ext)"
+
+        switch mode {
+        case .replace:
+            guard !findText.isEmpty else { return item.name }
+            return item.name.replacingOccurrences(of: findText, with: replaceText)
+        case .prefixSuffix:
+            return "\(prefixText)\(stem)\(suffixText)\(dotExt)"
+        case .sequential:
+            let num = String(format: "%02d", startNumber + index)
+            let cleanBase = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(cleanBase.isEmpty ? "Dosya" : cleanBase)_\(num)\(dotExt)"
+        }
+    }
+
+    var body: some View {
+        let changedCount = Array(items.enumerated()).filter { idx, item in
+            let next = previewName(for: item, index: idx).trimmingCharacters(in: .whitespacesAndNewlines)
+            return !next.isEmpty && next != item.name
+        }.count
+
+        VStack(spacing: 0) {
+            // Başlık
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "pencil.and.list.clipboard")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Toplu Yeniden Adlandır")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(items.count) seçili öge · \(changedCount) değişiklik uygulanacak")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("Kapat", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isRunning)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 14) {
+                // Kural Kartı
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("Yöntem", selection: $mode) {
+                        ForEach(RenameMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if mode == .replace {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Aranacak Metin").font(.caption).foregroundColor(.secondary)
+                                TextField("örn: eski", text: $findText).textFieldStyle(.roundedBorder)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Yeni Metin").font(.caption).foregroundColor(.secondary)
+                                TextField("örn: yeni", text: $replaceText).textFieldStyle(.roundedBorder)
+                            }
+                        }
+                    } else if mode == .prefixSuffix {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Ön Ek").font(.caption).foregroundColor(.secondary)
+                                TextField("örn: 2026_", text: $prefixText).textFieldStyle(.roundedBorder)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Son Ek").font(.caption).foregroundColor(.secondary)
+                                TextField("örn: _v2", text: $suffixText).textFieldStyle(.roundedBorder)
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Temel Ad").font(.caption).foregroundColor(.secondary)
+                                TextField("örn: Belge", text: $baseName).textFieldStyle(.roundedBorder)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Başlangıç Numarası").font(.caption).foregroundColor(.secondary)
+                                HStack(spacing: 6) {
+                                    TextField("1", value: $startNumber, format: .number)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 84)
+                                    Stepper("", value: $startNumber, in: 0...9999)
+                                        .labelsHidden()
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(NSColor.controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+                // Önizleme Kartı
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Önizleme")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text("Mevcut Ad  →  Yeni Ad")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                let next = previewName(for: item, index: idx)
+                                let changed = next != item.name
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(item.isDirectory ? .accentColor : .secondary)
+                                    Text(item.name)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Image(systemName: "arrow.right")
+                                        .font(.caption2)
+                                        .foregroundColor(changed ? .accentColor : .secondary.opacity(0.5))
+                                    Text(next)
+                                        .fontWeight(changed ? .semibold : .regular)
+                                        .foregroundColor(changed ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .font(.system(size: 12))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(idx % 2 == 0 ? Color.clear : Color.primary.opacity(0.025))
+                            }
+                        }
+                    }
+                    .frame(height: 210)
+                    .background(Color(NSColor.textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(NSColor.controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+                if let err = errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.1)))
+                }
+            }
+            .padding(20)
+
+            Divider()
+
+            // Alt Eylem Çubuğu
+            HStack {
+                Spacer()
+                Button("İptal", action: onCancel)
+                    .buttonStyle(.bordered)
+                    .disabled(isRunning)
+                Button(action: applyBatchRename) {
+                    if isRunning {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Uygulanıyor...")
+                        }
+                    } else {
+                        Text("\(changedCount) Ögeyi Yeniden Adlandır")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRunning || changedCount == 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(Color(NSColor.windowBackgroundColor))
+        }
+        .frame(width: 600)
+    }
+
+    private func applyBatchRename() {
+        guard let server = server else { return }
+        isRunning = true
+        errorMessage = nil
+        let client = WebDAVClient(config: server)
+        let pairs = Array(items.enumerated()).compactMap { idx, item -> (RemoteFileItem, String)? in
+            let next = previewName(for: item, index: idx).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !next.isEmpty, next != item.name else { return nil }
+            return (item, next)
+        }
+        guard !pairs.isEmpty else {
+            isRunning = false
+            onCancel()
+            return
+        }
+        Task {
+            var failures = 0
+            for (item, newName) in pairs {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    client.renameItem(href: item.href, newName: newName, parentPath: currentPath) { err in
+                        if err != nil { failures += 1 }
+                        cont.resume()
+                    }
+                }
+            }
+            await MainActor.run {
+                isRunning = false
+                if failures > 0 {
+                    errorMessage = "\(failures) öge yeniden adlandırılamadı."
+                } else {
+                    onComplete()
+                }
+            }
+        }
+    }
+}
 
 // MARK: - İşlem ve Sistem Tanılama Sayfası (Diagnostics Sheet)
 struct DiagnosticsSheetView: View {

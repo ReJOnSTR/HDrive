@@ -9,7 +9,9 @@ public enum StorageProtocol
     S3,
     SMB,
     GoogleDrive,
-    OneDrive
+    OneDrive,
+    SFTP,
+    FTP
 }
 
 public class ServerConfig
@@ -23,6 +25,7 @@ public class ServerConfig
     public string BucketName { get; set; } = "";
     public string Region { get; set; } = "us-east-1";
     public string SmbShareName { get; set; } = "";
+    public string SshKeyPath { get; set; } = "";
     public string ClientId { get; set; } = "";
     public string ClientSecret { get; set; } = "";
     public string RefreshToken { get; set; } = "";
@@ -39,6 +42,8 @@ public class ServerConfig
         StorageProtocol.OneDrive => "OneDrive",
         StorageProtocol.S3 => "Amazon S3",
         StorageProtocol.SMB => "SMB Paylaşımı",
+        StorageProtocol.SFTP => "SFTP (SSH)",
+        StorageProtocol.FTP => "FTP / FTPS",
         _ => "WebDAV"
     };
 
@@ -49,6 +54,8 @@ public class ServerConfig
         StorageProtocol.OneDrive => "\uE753", // Cloud
         StorageProtocol.S3 => "\uEDA2", // Database / Storage
         StorageProtocol.SMB => "\uE839", // Workstation / LAN
+        StorageProtocol.SFTP => "\uE756", // Command Prompt / SSH
+        StorageProtocol.FTP => "\uE896", // Sync / Transfer
         _ => "\uE753"
     };
 

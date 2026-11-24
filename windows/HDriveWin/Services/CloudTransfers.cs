@@ -96,7 +96,7 @@ public partial class WebDAVClient
         }
         if (string.IsNullOrEmpty(Path.GetExtension(name)))
         {
-            if (_config.Protocol is StorageProtocol.WebDAV or StorageProtocol.SMB or StorageProtocol.S3)
+            if (_config.Protocol is StorageProtocol.WebDAV or StorageProtocol.SMB or StorageProtocol.S3 or StorageProtocol.SFTP or StorageProtocol.FTP)
             {
                 var remoteExt = Path.GetExtension(remotePath.TrimEnd('/'));
                 if (!string.IsNullOrEmpty(remoteExt) && remoteExt.Length > 1 && remoteExt[1..].All(char.IsLetterOrDigit))
@@ -208,14 +208,22 @@ public partial class WebDAVClient
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
         Directory.CreateDirectory(parent);
-        var resumable = allowResume && _config.Protocol != StorageProtocol.SMB;
+        var resumable = allowResume && _config.Protocol is not (StorageProtocol.SMB or StorageProtocol.SFTP or StorageProtocol.FTP);
         var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(StorageIdentity(_config) + "|" + remotePath + "|" + Path.GetFullPath(destination))));
         var staging = Path.Combine(parent, resumable ? ".hdrive-resume-" + identity + ".part" : ".hdrive-" + Guid.NewGuid().ToString("N") + ".part");
         var metadata = staging + ".json";
         var installed = false;
         try
         {
-            if (_config.Protocol == StorageProtocol.SMB)
+            if (_config.Protocol == StorageProtocol.SFTP)
+            {
+                await DownloadSftpAsync(remotePath, staging, progress, ct).ConfigureAwait(false);
+            }
+            else if (_config.Protocol == StorageProtocol.FTP)
+            {
+                await DownloadFtpAsync(remotePath, staging, progress, ct).ConfigureAwait(false);
+            }
+            else if (_config.Protocol == StorageProtocol.SMB)
             {
                 if (!await EnsureSmbConnectedAsync()) throw new IOException("SMB bağlantısı kurulamadı.");
                 await using var input = new FileStream(GetUncPath(remotePath), FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
@@ -301,6 +309,16 @@ public partial class WebDAVClient
     {
         var name = SafeFileName(Path.GetFileName(localPath));
         var remotePath = existingRemotePath ?? remoteDirectory.TrimEnd('/') + "/" + name;
+        if (_config.Protocol == StorageProtocol.SFTP)
+        {
+            await UploadSftpAsync(localPath, remotePath, progress, ct).ConfigureAwait(false);
+            return;
+        }
+        if (_config.Protocol == StorageProtocol.FTP)
+        {
+            await UploadFtpAsync(localPath, remotePath, progress, ct).ConfigureAwait(false);
+            return;
+        }
         if (_config.Protocol == StorageProtocol.SMB)
         {
             if (!await EnsureSmbConnectedAsync()) throw new IOException("SMB bağlantısı kurulamadı.");

@@ -30,7 +30,7 @@ public partial class WebDAVClient
         _config = new ServerConfig {
             Id = config.Id, Name = config.Name, ServerURL = config.ServerURL, Username = config.Username,
             Password = config.Password, Protocol = config.Protocol, BucketName = config.BucketName,
-            Region = config.Region, SmbShareName = config.SmbShareName, ClientId = config.ClientId,
+            Region = config.Region, SmbShareName = config.SmbShareName, SshKeyPath = config.SshKeyPath, ClientId = config.ClientId,
             ClientSecret = config.ClientSecret, RefreshToken = config.RefreshToken,
             AutoSyncEnabled = config.AutoSyncEnabled, IsConnected = config.IsConnected
         };
@@ -231,6 +231,8 @@ public partial class WebDAVClient
     {
         try
         {
+            if (_config.Protocol == StorageProtocol.SFTP) return await TestSftpAsync();
+            if (_config.Protocol == StorageProtocol.FTP) return await TestFtpAsync();
             if (_config.Protocol == StorageProtocol.SMB)
             {
                 await EnsureSmbConnectedAsync();
@@ -345,6 +347,9 @@ public partial class WebDAVClient
         {
             return await ListOneDriveDirectoryAsync(relativePath);
         }
+
+        if (_config.Protocol == StorageProtocol.SFTP) return await ListSftpAsync(relativePath);
+        if (_config.Protocol == StorageProtocol.FTP) return await ListFtpAsync(relativePath);
 
         if (_config.Protocol == StorageProtocol.SMB)
         {
@@ -559,6 +564,8 @@ public partial class WebDAVClient
     public async Task<bool> CreateFolderAsync(string remotePath)
     {
         if (_config.Protocol == StorageProtocol.S3) return await CreateS3FolderAsync(remotePath);
+        if (_config.Protocol == StorageProtocol.SFTP) return await CreateSftpFolderAsync(remotePath);
+        if (_config.Protocol == StorageProtocol.FTP) return await CreateFtpFolderAsync(remotePath);
         if (_config.Protocol == StorageProtocol.SMB)
         {
             await EnsureSmbConnectedAsync();
@@ -635,6 +642,8 @@ public partial class WebDAVClient
     public async Task<bool> DeleteAsync(string remotePath, bool isDirectory = false)
     {
         if (_config.Protocol == StorageProtocol.S3) return await DeleteS3Async(remotePath, isDirectory);
+        if (_config.Protocol == StorageProtocol.SFTP) return await DeleteSftpAsync(remotePath, isDirectory);
+        if (_config.Protocol == StorageProtocol.FTP) return await DeleteFtpAsync(remotePath, isDirectory);
         if (_config.Protocol == StorageProtocol.SMB)
         {
             await EnsureSmbConnectedAsync();
@@ -726,6 +735,8 @@ public partial class WebDAVClient
     public async Task<bool> MoveAsync(string sourceRemotePath, string destRemotePath, bool overwrite = false)
     {
         if (_config.Protocol == StorageProtocol.S3) return await MoveS3Async(sourceRemotePath, destRemotePath, overwrite);
+        if (_config.Protocol == StorageProtocol.SFTP) return await MoveSftpAsync(sourceRemotePath, destRemotePath);
+        if (_config.Protocol == StorageProtocol.FTP) return await MoveFtpAsync(sourceRemotePath, destRemotePath);
         if (_config.Protocol == StorageProtocol.SMB)
         {
             await EnsureSmbConnectedAsync();

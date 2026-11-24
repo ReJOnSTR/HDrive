@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.4.12</string>
+	<string>1.4.13</string>
 	<key>CFBundleVersion</key>
-	<string>152</string>
+	<string>153</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>HDrive, telefonunuzla dosya paylaşımı ve WebDAV bağlantısı için yerel ağı kullanır.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>HDrive, ağ sürücülerini Finder üzerinden bağlamak için Apple Events izni kullanır.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

@@ -101,6 +101,16 @@ public sealed partial class SettingsDialog : ContentDialog
                     _editingServer.Name = "SMB Paylaşımı";
                     _editingServer.ServerURL = "smb://";
                     break;
+                case "SFTP":
+                    _editingServer.Protocol = StorageProtocol.SFTP;
+                    _editingServer.Name = "SFTP (SSH)";
+                    _editingServer.ServerURL = "sftp://";
+                    break;
+                case "FTP":
+                    _editingServer.Protocol = StorageProtocol.FTP;
+                    _editingServer.Name = "FTP / FTPS";
+                    _editingServer.ServerURL = "ftp://";
+                    break;
                 default:
                     _editingServer.Protocol = StorageProtocol.WebDAV;
                     _editingServer.Name = "WebDAV Sürücüsü";
@@ -187,9 +197,11 @@ public sealed partial class SettingsDialog : ContentDialog
         BucketBox.Text = s.BucketName;
         RegionBox.Text = string.IsNullOrEmpty(s.Region) ? "us-east-1" : s.Region;
         SmbShareBox.Text = s.SmbShareName;
+        SshKeyPathBox.Text = s.SshKeyPath ?? "";
 
         S3FieldsGrid.Visibility = (s.Protocol == StorageProtocol.S3) ? Visibility.Visible : Visibility.Collapsed;
         SmbShareBox.Visibility = (s.Protocol == StorageProtocol.SMB) ? Visibility.Visible : Visibility.Collapsed;
+        SshKeyPathBox.Visibility = (s.Protocol == StorageProtocol.SFTP) ? Visibility.Visible : Visibility.Collapsed;
 
         var isCloud = (s.Protocol == StorageProtocol.GoogleDrive || s.Protocol == StorageProtocol.OneDrive);
         OAuthFieldsGrid.Visibility = Visibility.Collapsed; // Teknik OAuth kutucukları gizlendi, arka planda hazır yüklenir
@@ -214,6 +226,7 @@ public sealed partial class SettingsDialog : ContentDialog
         _editingServer.BucketName = BucketBox.Text.Trim();
         _editingServer.Region = RegionBox.Text.Trim();
         _editingServer.SmbShareName = SmbShareBox.Text.Trim();
+        _editingServer.SshKeyPath = SshKeyPathBox.Text.Trim();
         _editingServer.ClientId = ClientIdBox.Text.Trim();
         _editingServer.ClientSecret = ClientSecretBox.Password;
 
@@ -244,6 +257,7 @@ public sealed partial class SettingsDialog : ContentDialog
             BucketName = BucketBox.Text.Trim(),
             Region = RegionBox.Text.Trim(),
             SmbShareName = SmbShareBox.Text.Trim(),
+            SshKeyPath = SshKeyPathBox.Text.Trim(),
             ClientId = ClientIdBox.Text.Trim(),
             ClientSecret = ClientSecretBox.Password,
             RefreshToken = _editingServer.RefreshToken

@@ -238,6 +238,18 @@ public sealed partial class SettingsView : UserControl
                     _editingServer.ServerURL = "smb://192.168.1.100";
                     break;
 
+                case "SFTP":
+                    _editingServer.Protocol = StorageProtocol.SFTP;
+                    _editingServer.Name = "SFTP (SSH)";
+                    _editingServer.ServerURL = "sftp://";
+                    break;
+
+                case "FTP":
+                    _editingServer.Protocol = StorageProtocol.FTP;
+                    _editingServer.Name = "FTP / FTPS";
+                    _editingServer.ServerURL = "ftp://";
+                    break;
+
                 case "WebDAV":
                 default:
                     _editingServer.Protocol = StorageProtocol.WebDAV;
@@ -286,6 +298,9 @@ public sealed partial class SettingsView : UserControl
             SmbShareBox.Visibility = (_editingServer.Protocol == StorageProtocol.SMB) ? Visibility.Visible : Visibility.Collapsed;
             SmbShareBox.Text = _editingServer.SmbShareName ?? "";
 
+            SshKeyPathBox.Visibility = (_editingServer.Protocol == StorageProtocol.SFTP) ? Visibility.Visible : Visibility.Collapsed;
+            SshKeyPathBox.Text = _editingServer.SshKeyPath ?? "";
+
             if (_editingServer.Protocol == StorageProtocol.S3)
             {
                 CloudInfoTipBorder.Visibility = Visibility.Visible;
@@ -296,10 +311,17 @@ public sealed partial class SettingsView : UserControl
                 CloudInfoTipBorder.Visibility = Visibility.Collapsed;
             }
 
-            if (_editingServer.Protocol == StorageProtocol.WebDAV)
+            if (_editingServer.Protocol is StorageProtocol.WebDAV or StorageProtocol.SMB)
             {
+                bool isSmb = _editingServer.Protocol == StorageProtocol.SMB;
+                if (BonjourDiscoveryTitle != null)
+                {
+                    BonjourDiscoveryTitle.Text = isSmb
+                        ? "Yerel Ağdaki Windows / macOS Bilgisayarları"
+                        : "Yerel Ağdaki WebDAV Sunucuları (Bonjour)";
+                }
                 BonjourDiscoveryPanel.Visibility = Visibility.Visible;
-                BonjourBrowserService.Instance.StartSearching(action => DispatcherQueue?.TryEnqueue(() => action()));
+                BonjourBrowserService.Instance.StartSearching(action => DispatcherQueue?.TryEnqueue(() => action()), smbMode: isSmb);
                 UpdateBonjourUiState();
             }
             else
@@ -316,13 +338,14 @@ public sealed partial class SettingsView : UserControl
     {
         if (BonjourDiscoveryPanel == null) return;
         var svc = BonjourBrowserService.Instance;
+        bool isSmb = _editingServer?.Protocol == StorageProtocol.SMB;
         RefreshBonjourBtnText.Text = svc.IsSearching ? "Taranıyor..." : "Yeniden Tara";
         if (svc.DiscoveredDevices.Count == 0)
         {
             BonjourStatusText.Visibility = Visibility.Visible;
             BonjourStatusText.Text = svc.IsSearching
-                ? "Yerel ağdaki WebDAV servisleri aranıyor..."
-                : "Yerel ağda yayın yapan WebDAV sunucusu bulunamadı.";
+                ? (isSmb ? "Yerel ağdaki paylaşımı açık Windows / macOS cihazları aranıyor..." : "Yerel ağdaki WebDAV servisleri aranıyor...")
+                : (isSmb ? "Yerel ağda paylaşımı açık Windows / macOS cihazı bulunamadı." : "Yerel ağda yayın yapan WebDAV sunucusu bulunamadı.");
         }
         else
         {
@@ -332,7 +355,8 @@ public sealed partial class SettingsView : UserControl
 
     private void RefreshBonjourBtn_Click(object sender, RoutedEventArgs e)
     {
-        BonjourBrowserService.Instance.StartSearching(action => DispatcherQueue?.TryEnqueue(() => action()));
+        bool isSmb = _editingServer?.Protocol == StorageProtocol.SMB;
+        BonjourBrowserService.Instance.StartSearching(action => DispatcherQueue?.TryEnqueue(() => action()), smbMode: isSmb);
         UpdateBonjourUiState();
     }
 
@@ -496,6 +520,10 @@ public sealed partial class SettingsView : UserControl
             {
                 _editingServer.SmbShareName = SmbShareBox.Text.Trim();
             }
+            else if (_editingServer.Protocol == StorageProtocol.SFTP)
+            {
+                _editingServer.SshKeyPath = SshKeyPathBox.Text.Trim();
+            }
         }
 
         if (string.IsNullOrWhiteSpace(_editingServer.Name))
@@ -535,7 +563,8 @@ public sealed partial class SettingsView : UserControl
                 ClientSecret = _editingServer.ClientSecret ?? "",
                 BucketName = BucketBox.Text.Trim(),
                 Region = RegionBox.Text.Trim(),
-                SmbShareName = SmbShareBox.Text.Trim()
+                SmbShareName = SmbShareBox.Text.Trim(),
+                SshKeyPath = SshKeyPathBox.Text.Trim()
             };
 
             var client = new WebDAVClient(testConfig);

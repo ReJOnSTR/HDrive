@@ -890,11 +890,6 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             await HandleOpenItemAsync(_selectedItem);
         }
-        else if (e.Key == Windows.System.VirtualKey.Space && _selectedItem != null)
-        {
-            e.Handled = true;
-            await ShowQuickLookAsync(_selectedItem);
-        }
         else if (e.Key == Windows.System.VirtualKey.F2 && _selectedItem != null)
         {
             e.Handled = true;
@@ -1647,72 +1642,6 @@ public sealed partial class MainWindow : Window
             PreviewIcon.Glyph = item.GlyphIcon;
             PreviewIcon.Foreground = item.IconBrush;
         }
-
-        if (item.IsDirectory)
-        {
-            return;
-        }
-
-        var ext = item.Extension?.TrimStart('.').ToLowerInvariant() ?? "";
-        bool isText = new[] { "txt", "md", "json", "xml", "csv", "log", "cs", "py", "js", "ts", "html", "css", "yml", "yaml", "sql", "ini", "sh", "bat" }.Contains(ext);
-
-        if (item.IsImage)
-        {
-            _ = Task.Run(async () =>
-            {
-                var srv = CloudreveManager.Instance.ActiveServer;
-                if (srv == null) return;
-                var client = new WebDAVClient(srv);
-                var downloaded = await client.DownloadFileToCacheAsync(item.Path ?? "", item.Name, item.ContentType);
-                if (!string.IsNullOrEmpty(downloaded) && File.Exists(downloaded))
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (_selectedItem?.Path == item.Path)
-                        {
-                            try
-                            {
-                                if (PreviewImage != null)
-                                {
-                                    PreviewImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(downloaded));
-                                    PreviewImage.Visibility = Visibility.Visible;
-                                }
-                                if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
-                            }
-                            catch { }
-                        }
-                    });
-                }
-            });
-        }
-        else if (isText && item.Size < 5 * 1024 * 1024)
-        {
-            _ = Task.Run(async () =>
-            {
-                var srv = CloudreveManager.Instance.ActiveServer;
-                if (srv == null) return;
-                var client = new WebDAVClient(srv);
-                var downloaded = await client.DownloadFileToCacheAsync(item.Path ?? "", item.Name, item.ContentType);
-                if (!string.IsNullOrEmpty(downloaded) && File.Exists(downloaded))
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (_selectedItem?.Path == item.Path)
-                        {
-                            try
-                            {
-                                var content = File.ReadAllText(downloaded);
-                                if (content.Length > 8000) content = content.Substring(0, 8000) + "\n\n... (Önizleme sınırı)";
-                                if (PreviewTextContent != null) PreviewTextContent.Text = content;
-                                if (PreviewTextScroll != null) PreviewTextScroll.Visibility = Visibility.Visible;
-                                if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
-                            }
-                            catch { }
-                        }
-                    });
-                }
-            });
-        }
     }
 
 
@@ -1930,7 +1859,12 @@ public sealed partial class MainWindow : Window
             }
 
             ContextPinItem.Visibility = Visibility.Visible;
-            ContextFolderColorSubItem.Visibility = (item.IsDirectory || GetSelectedItems().Any(i => i.IsDirectory))
+            var selItems = GetSelectedItems();
+            ContextFolderColorSubItem.Visibility = (item.IsDirectory || selItems.Any(i => i.IsDirectory))
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ContextBatchRenameItem.Visibility = selItems.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            ContextZipExtractItem.Visibility = (selItems.Count == 1 && !selItems[0].IsDirectory && selItems[0].Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             if (IsFolderPinned(item.Path))
@@ -1957,48 +1891,13 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void ContextQuickLook_Click(object sender, RoutedEventArgs e)
+    private void MoreMenuFlyout_Opening(object sender, object e)
     {
-        if (_selectedItem != null)
+        if (CloudTrashMenuItem != null)
         {
-            await ShowQuickLookAsync(_selectedItem);
-        }
-    }
-
-    private async void QuickLookButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_selectedItem != null)
-        {
-            await ShowQuickLookAsync(_selectedItem);
-        }
-    }
-
-    private async Task ShowQuickLookAsync(FileItem item)
-    {
-        if (item.IsDirectory) return;
-        OrganizationService.Instance.AddRecent(CloudreveManager.Instance.ActiveServer, item.Path, item.Name, item.IsDirectory, item.Size);
-
-        string? localPath = null;
-        try
-        {
-            var config = CloudreveManager.Instance.ActiveServer;
-            if (config != null && item.Size < 20 * 1024 * 1024)
-            {
-                var client = new WebDAVClient(config);
-                localPath = await client.DownloadFileToCacheAsync(item.Path, item.Name, item.ContentType);
-            }
-        }
-        catch { }
-
-        var dialog = new HDriveWin.Views.QuickLookDialog(item, localPath)
-        {
-            XamlRoot = this.Content.XamlRoot
-        };
-
-        await dialog.ShowAsync();
-        if (dialog.ShouldOpenNatively)
-        {
-            await HandleOpenItemAsync(item);
+            CloudTrashMenuItem.Visibility = CloudreveManager.Instance.ActiveServer?.Protocol == StorageProtocol.GoogleDrive
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         }
     }
 
@@ -2113,6 +2012,272 @@ public sealed partial class MainWindow : Window
         if (item != null)
         {
             BeginInlineRename(item);
+        }
+    }
+
+    private async void ContextBatchRename_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedItems();
+        if (targets.Count < 2 || CloudreveManager.Instance.ActiveServer == null) return;
+
+        var modeBox = new ComboBox { Header = "Yöntem", SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        modeBox.Items.Add("Bul ve Değiştir");
+        modeBox.Items.Add("Ön Ek / Son Ek");
+        modeBox.Items.Add("Sıralı Numaralandırma");
+
+        var firstBox = new TextBox { Header = "Aranacak metin", PlaceholderText = "örn: eski" };
+        var secondBox = new TextBox { Header = "Yeni metin", PlaceholderText = "örn: yeni" };
+        var startNumBox = new NumberBox { Header = "Başlangıç Numarası", Value = 1, Minimum = 0, Maximum = 9999, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Visibility = Visibility.Collapsed };
+        var previewList = new ListView { Height = 190, SelectionMode = ListViewSelectionMode.None };
+        var summaryText = new TextBlock { FontSize = 12, Opacity = 0.75 };
+
+        string ComputeName(FileItem item, int idx)
+        {
+            var ext = item.IsDirectory ? "" : Path.GetExtension(item.Name);
+            var stem = item.IsDirectory ? item.Name : Path.GetFileNameWithoutExtension(item.Name);
+            return modeBox.SelectedIndex switch
+            {
+                0 => string.IsNullOrEmpty(firstBox.Text) ? item.Name : item.Name.Replace(firstBox.Text, secondBox.Text),
+                1 => $"{firstBox.Text}{stem}{secondBox.Text}{ext}",
+                2 => $"{(string.IsNullOrWhiteSpace(firstBox.Text) ? "Dosya" : firstBox.Text.Trim())}_{((int)startNumBox.Value + idx):D2}{ext}",
+                _ => item.Name
+            };
+        }
+
+        void RefreshPreview()
+        {
+            previewList.Items.Clear();
+            int changed = 0;
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var next = ComputeName(targets[i], i).Trim();
+                bool isChanged = !string.IsNullOrEmpty(next) && next != targets[i].Name;
+                if (isChanged) changed++;
+
+                var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(4, 3, 4, 3) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var oldTxt = new TextBlock { Text = targets[i].Name, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.7, FontSize = 12.5 };
+                var arrow = new FontIcon { Glyph = "\uE72A", FontSize = 10, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center };
+                var newTxt = new TextBlock { Text = next, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12.5, FontWeight = isChanged ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal };
+
+                Grid.SetColumn(oldTxt, 0);
+                Grid.SetColumn(arrow, 1);
+                Grid.SetColumn(newTxt, 2);
+                row.Children.Add(oldTxt);
+                row.Children.Add(arrow);
+                row.Children.Add(newTxt);
+                previewList.Items.Add(row);
+            }
+            summaryText.Text = $"{targets.Count} seçili öge · {changed} değişiklik uygulanacak";
+        }
+
+        modeBox.SelectionChanged += (_, _) =>
+        {
+            if (modeBox.SelectedIndex == 0)
+            {
+                firstBox.Header = "Aranacak metin"; firstBox.PlaceholderText = "örn: eski";
+                secondBox.Header = "Yeni metin"; secondBox.PlaceholderText = "örn: yeni";
+                secondBox.Visibility = Visibility.Visible; startNumBox.Visibility = Visibility.Collapsed;
+            }
+            else if (modeBox.SelectedIndex == 1)
+            {
+                firstBox.Header = "Ön ek"; firstBox.PlaceholderText = "örn: 2026_";
+                secondBox.Header = "Son ek"; secondBox.PlaceholderText = "örn: _v2";
+                secondBox.Visibility = Visibility.Visible; startNumBox.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                firstBox.Header = "Temel ad"; firstBox.PlaceholderText = "örn: Belge";
+                secondBox.Visibility = Visibility.Collapsed; startNumBox.Visibility = Visibility.Visible;
+            }
+            RefreshPreview();
+        };
+        firstBox.TextChanged += (_, _) => RefreshPreview();
+        secondBox.TextChanged += (_, _) => RefreshPreview();
+        startNumBox.ValueChanged += (_, _) => RefreshPreview();
+        RefreshPreview();
+
+        var inputGrid = new Grid { ColumnSpacing = 12 };
+        inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(firstBox, 0);
+        Grid.SetColumn(secondBox, 1);
+        Grid.SetColumn(startNumBox, 1);
+        inputGrid.Children.Add(firstBox);
+        inputGrid.Children.Add(secondBox);
+        inputGrid.Children.Add(startNumBox);
+
+        var rulesCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel { Spacing = 10, Children = { modeBox, inputGrid } }
+        };
+
+        var previewCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "Önizleme (Mevcut Ad → Yeni Ad)", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Opacity = 0.75 },
+                    previewList
+                }
+            }
+        };
+
+        var panel = new StackPanel { Spacing = 12, Width = 520 };
+        panel.Children.Add(summaryText);
+        panel.Children.Add(rulesCard);
+        panel.Children.Add(previewCard);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Toplu Yeniden Adlandır",
+            Content = panel,
+            PrimaryButtonText = "Yeniden Adlandır",
+            CloseButtonText = "İptal",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var client = new WebDAVClient(CloudreveManager.Instance.ActiveServer);
+        var cleanBase = _currentPath.Trim('/');
+        int failures = 0;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            var newName = ComputeName(targets[i], i).Trim();
+            if (string.IsNullOrEmpty(newName) || newName == targets[i].Name) continue;
+            var destPath = string.IsNullOrEmpty(cleanBase) ? newName : $"{cleanBase}/{newName}";
+            if (!await client.MoveAsync(targets[i].Path, destPath)) failures++;
+        }
+
+        await LoadDirectoryAsync(_currentPath);
+        if (failures > 0) ShowStatusMessage($"{failures} öge yeniden adlandırılamadı.", isError: true);
+    }
+
+    private async void ContextZipArchive_Click(object sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedItems();
+        if (targets.Count == 0 || CloudreveManager.Instance.ActiveServer == null) return;
+
+        var defaultName = targets.Count == 1
+            ? Path.GetFileNameWithoutExtension(targets[0].Name) + ".zip"
+            : $"Arsiv-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.zip";
+
+        var nameBox = new TextBox { Text = defaultName, Header = "Arşiv Adı" };
+        var dialog = new ContentDialog
+        {
+            Title = "ZIP Olarak Arşivle",
+            Content = nameBox,
+            PrimaryButtonText = "Arşivle",
+            CloseButtonText = "İptal",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var zipName = nameBox.Text.Trim();
+        if (string.IsNullOrEmpty(zipName)) zipName = defaultName;
+        if (!zipName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) zipName += ".zip";
+
+        var client = new WebDAVClient(CloudreveManager.Instance.ActiveServer);
+        var tempRoot = Path.Combine(Path.GetTempPath(), "hdrive_zip_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ShowStatusMessage($"'{zipName}' hazırlanıyor...");
+            var localPaths = await FileExportService.PrepareAsync(client, targets);
+            var stageDir = Path.Combine(tempRoot, "stage");
+            Directory.CreateDirectory(stageDir);
+            foreach (var src in localPaths)
+            {
+                var dst = Path.Combine(stageDir, Path.GetFileName(src));
+                if (Directory.Exists(src)) CopyDirectoryRecursive(src, dst);
+                else if (File.Exists(src)) File.Copy(src, dst, true);
+            }
+            var zipPath = Path.Combine(tempRoot, zipName);
+            System.IO.Compression.ZipFile.CreateFromDirectory(stageDir, zipPath);
+            await client.UploadAsync(zipPath, _currentPath);
+            await LoadDirectoryAsync(_currentPath);
+            ShowStatusMessage($"'{zipName}' oluşturuldu.");
+        }
+        catch (Exception ex)
+        {
+            ShowStatusMessage($"ZIP arşivleme hatası: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), true);
+        foreach (var dir in Directory.GetDirectories(sourceDir))
+            CopyDirectoryRecursive(dir, Path.Combine(destDir, Path.GetFileName(dir)));
+    }
+
+    private async void ContextZipExtract_Click(object sender, RoutedEventArgs e)
+    {
+        var item = GetSelectedItems().FirstOrDefault() ?? _selectedItem;
+        if (item == null || item.IsDirectory || CloudreveManager.Instance.ActiveServer == null) return;
+
+        var client = new WebDAVClient(CloudreveManager.Instance.ActiveServer);
+        var tempRoot = Path.Combine(Path.GetTempPath(), "hdrive_unzip_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ShowStatusMessage($"'{item.Name}' çıkarılıyor...");
+            var localZip = Path.Combine(tempRoot, item.Name);
+            await client.DownloadToAsync(item.Path, localZip, allowResume: false);
+            var extractDir = Path.Combine(tempRoot, "out");
+            System.IO.Compression.ZipFile.ExtractToDirectory(localZip, extractDir, overwriteFiles: true);
+            await UploadExtractedDirectoryAsync(client, extractDir, _currentPath);
+            await LoadDirectoryAsync(_currentPath);
+            ShowStatusMessage($"'{item.Name}' çıkarıldı.");
+        }
+        catch (Exception ex)
+        {
+            ShowStatusMessage($"ZIP çıkarma hatası: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static async Task UploadExtractedDirectoryAsync(WebDAVClient client, string localDir, string remoteBase)
+    {
+        var cleanBase = remoteBase.Trim('/');
+        foreach (var file in Directory.GetFiles(localDir))
+        {
+            await client.UploadAsync(file, cleanBase);
+        }
+        foreach (var dir in Directory.GetDirectories(localDir))
+        {
+            var name = Path.GetFileName(dir);
+            if (name == "__MACOSX") continue;
+            var remoteSub = string.IsNullOrEmpty(cleanBase) ? name : $"{cleanBase}/{name}";
+            await client.CreateFolderAsync(remoteSub);
+            await UploadExtractedDirectoryAsync(client, dir, remoteSub);
         }
     }
 

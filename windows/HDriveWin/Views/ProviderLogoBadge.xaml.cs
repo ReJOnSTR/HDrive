@@ -84,6 +84,8 @@ public sealed partial class ProviderLogoBadge : UserControl
                 "OneDrive" => StorageProtocol.OneDrive,
                 "S3" => StorageProtocol.S3,
                 "SMB" => StorageProtocol.SMB,
+                "SFTP" => StorageProtocol.SFTP,
+                "FTP" => StorageProtocol.FTP,
                 _ => StorageProtocol.WebDAV
             };
         }
@@ -125,6 +127,8 @@ public sealed partial class ProviderLogoBadge : UserControl
         S3Logo.Height = iconSize;
         SMBLogo.Width = iconSize;
         SMBLogo.Height = iconSize;
+        SFTPLogo.FontSize = iconSize * 0.85;
+        FTPLogo.FontSize = iconSize * 0.85;
     }
 
     private void UpdateBadgeStyle()
@@ -148,5 +152,7 @@ public sealed partial class ProviderLogoBadge : UserControl
         WebDAVLogo.Visibility = Protocol == StorageProtocol.WebDAV ? Visibility.Visible : Visibility.Collapsed;
         S3Logo.Visibility = Protocol == StorageProtocol.S3 ? Visibility.Visible : Visibility.Collapsed;
         SMBLogo.Visibility = Protocol == StorageProtocol.SMB ? Visibility.Visible : Visibility.Collapsed;
+        SFTPLogo.Visibility = Protocol == StorageProtocol.SFTP ? Visibility.Visible : Visibility.Collapsed;
+        FTPLogo.Visibility = Protocol == StorageProtocol.FTP ? Visibility.Visible : Visibility.Collapsed;
     }
 }

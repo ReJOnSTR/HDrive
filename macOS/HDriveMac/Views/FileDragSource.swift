@@ -11,16 +11,19 @@ struct FileDragSelection {
 struct FileDragSource: NSViewRepresentable {
     let selection: () -> FileDragSelection?
     let onError: (Error) -> Void
+    var isBlocked: (() -> Bool)? = nil
     func makeNSView(context: Context) -> FileDragView { FileDragView() }
     func updateNSView(_ view: FileDragView, context: Context) {
-        view.selection = selection; view.onError = onError
+        view.selection = selection; view.onError = onError; view.isBlocked = isBlocked
     }
     static func dismantleNSView(_ view: FileDragView, coordinator: ()) { view.stopMonitoring() }
 }
 
 final class FileDragView: NSView, NSDraggingSource {
+    static var isInternalDragging = false
     var selection: (() -> FileDragSelection?)?
     var onError: ((Error) -> Void)?
+    var isBlocked: (() -> Bool)?
     private var monitor: Any?
     private var origin: NSPoint?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -33,16 +36,20 @@ final class FileDragView: NSView, NSDraggingSource {
             let point = self.convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseDown:
-                guard !self.isHiddenOrHasHiddenAncestor else {
+                guard !self.isHiddenOrHasHiddenAncestor, !(self.isBlocked?() ?? false) else {
                     self.origin = nil
                     return event
                 }
                 let visible = self.visibleRect
                 let inside = !visible.isEmpty && visible.contains(point)
-                self.origin = inside && event.clickCount == 1 ? point : nil
+                self.origin = inside && event.clickCount == 1 && !event.modifierFlags.contains(.option) ? point : nil
             case .leftMouseUp:
                 self.origin = nil
             case .leftMouseDragged:
+                if self.isBlocked?() ?? false || event.modifierFlags.contains(.option) {
+                    self.origin = nil
+                    return event
+                }
                 guard let start = self.origin, hypot(point.x - start.x, point.y - start.y) >= 5 else { return event }
                 self.origin = nil
                 guard let capture = self.selection?(), !capture.files.isEmpty else { return event }
@@ -55,6 +62,7 @@ final class FileDragView: NSView, NSDraggingSource {
                     item.setDraggingFrame(NSRect(x: point.x - 20 + CGFloat(min(index, 3) * 3), y: point.y - 20 - CGFloat(min(index, 3) * 3), width: 40, height: 40), contents: image)
                     return item
                 }
+                Self.isInternalDragging = true
                 let session = self.beginDraggingSession(with: items, event: event, source: self)
                 session.draggingFormation = .pile
 
@@ -84,6 +92,115 @@ final class FileDragView: NSView, NSDraggingSource {
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        Self.isInternalDragging = false
+    }
+}
+
+/// AppKit-backed empty-space click deselect & rubber-band marquee selector that works inside ScrollView at 0ms.
+struct ExplorerMarqueeRepresentable: NSViewRepresentable {
+    let canStartAt: (CGPoint, NSEvent.ModifierFlags) -> Bool
+    let onEmptyDown: (NSEvent.ModifierFlags) -> Void
+    let onDrag: (CGRect, NSEvent.ModifierFlags) -> Void
+    let onEnd: () -> Void
+
+    func makeNSView(context: Context) -> ExplorerMarqueeNSView {
+        ExplorerMarqueeNSView()
+    }
+
+    func updateNSView(_ view: ExplorerMarqueeNSView, context: Context) {
+        view.canStartAt = canStartAt
+        view.onEmptyDown = onEmptyDown
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+    }
+
+    static func dismantleNSView(_ view: ExplorerMarqueeNSView, coordinator: ()) {
+        view.stopMonitoring()
+    }
+}
+
+final class ExplorerMarqueeNSView: NSView {
+    var canStartAt: ((CGPoint, NSEvent.ModifierFlags) -> Bool)?
+    var onEmptyDown: ((NSEvent.ModifierFlags) -> Void)?
+    var onDrag: ((CGRect, NSEvent.ModifierFlags) -> Void)?
+    var onEnd: (() -> Void)?
+
+    private var monitor: Any?
+    private var startPoint: CGPoint?
+    private var isActive = false
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopMonitoring()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self, let win = self.window, event.window === win else { return event }
+            guard !self.isHiddenOrHasHiddenAncestor, win.sheets.isEmpty else {
+                if self.isActive {
+                    self.isActive = false
+                    self.startPoint = nil
+                    self.onEnd?()
+                }
+                return event
+            }
+
+            let local = self.convert(event.locationInWindow, from: nil)
+            switch event.type {
+            case .leftMouseDown:
+                self.startPoint = nil
+                self.isActive = false
+                guard event.clickCount == 1, self.visibleRect.contains(local) else { return event }
+                if let hitView = win.contentView?.superview?.hitTest(event.locationInWindow) {
+                    if hitView is NSScroller || hitView is NSTextView || hitView is NSButton || hitView is NSSearchField {
+                        return event
+                    }
+                }
+                if self.canStartAt?(local, event.modifierFlags) == true {
+                    self.startPoint = local
+                    self.onEmptyDown?(event.modifierFlags)
+                }
+            case .leftMouseDragged:
+                guard let start = self.startPoint else { return event }
+                if !self.isActive && hypot(local.x - start.x, local.y - start.y) < 3 {
+                    return event
+                }
+                self.isActive = true
+                let clampedX = max(0, min(self.bounds.width, local.x))
+                let clampedY = max(0, min(self.bounds.height, local.y))
+                let rect = CGRect(
+                    x: min(start.x, clampedX),
+                    y: min(start.y, clampedY),
+                    width: abs(clampedX - start.x),
+                    height: abs(clampedY - start.y)
+                )
+                self.onDrag?(rect, event.modifierFlags)
+            case .leftMouseUp:
+                if self.startPoint != nil || self.isActive {
+                    self.startPoint = nil
+                    self.isActive = false
+                    self.onEnd?()
+                }
+            default:
+                break
+            }
+            return event
+        }
+    }
+
+    func stopMonitoring() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        startPoint = nil
+        isActive = false
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
 }
 
 /// A promised pasteboard writer that provides .fileURL and .string lazily on drop.

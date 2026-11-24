@@ -12,6 +12,7 @@ xcrun swiftc -parse-as-library -module-cache-path "$hdrive_test_dir/module-cache
   "${hdrive_client_flags[@]}" \
   "$hdrive_client" iOS/HDrive/Models/FolderSync.swift iOS/HDrive/Models/StorageSecurity.swift iOS/HDrive/Models/S3Storage.swift \
   iOS/HDrive/Models/KeychainHelper.swift macOS/HDriveMac/Services/CloudreveManager.swift \
+  macOS/HDriveMac/Services/SftpFtpClient.swift \
   macOS/HDriveMac/Services/AppUpdateService.swift \
   macOS/HDriveMac/Services/ExplorerSearch.swift macOS/HDriveMac/Views/FileDragSource.swift \
   macOS/HDriveMac/Services/ResumableDownload.swift \

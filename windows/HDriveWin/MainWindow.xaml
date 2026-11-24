@@ -260,11 +260,6 @@
                             </MenuFlyout>
                         </AppBarButton.Flyout>
                     </AppBarButton>
-                    <AppBarButton x:Name="QuickLookButton" Label="Hızlı Bakış" Click="QuickLookButton_Click" ToolTipService.ToolTip="Hızlı Bakış (Boşluk Tuşu)">
-                        <AppBarButton.Icon>
-                            <FontIcon Glyph="&#xE890;" />
-                        </AppBarButton.Icon>
-                    </AppBarButton>
                     <AppBarToggleButton x:Name="PreviewPaneToggle" Icon="PreviewLink" Label="Önizleme" Click="PreviewPaneToggle_Click" />
                     <AppBarButton x:Name="TransferButton" Label="Transferler" Click="TransferButton_Click">
                         <AppBarButton.Icon>
@@ -358,7 +353,7 @@
                             <FontIcon Glyph="&#xE712;" />
                         </AppBarButton.Icon>
                         <AppBarButton.Flyout>
-                            <MenuFlyout Placement="Bottom">
+                            <MenuFlyout Placement="Bottom" Opening="MoreMenuFlyout_Opening">
                                 <MenuFlyoutItem Text="Yenile" Click="RefreshButton_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
@@ -369,7 +364,7 @@
                                 <MenuFlyoutItem Text="Sistem Dosya Yöneticisinde Bağlan" Click="ConnectSystemDrive_Click" />
                                 <MenuFlyoutItem Text="Bu Klasörü Eşitle..." Click="FolderSync_Click" />
                                 <MenuFlyoutItem Text="Çevrimdışı Dosyalar ve Önbellek" Click="Workspace_Click" />
-                                <MenuFlyoutItem Text="Google Drive Çöp Kutusu" Click="CloudTrash_Click" />
+                                <MenuFlyoutItem x:Name="CloudTrashMenuItem" Text="Google Drive Çöp Kutusu" Click="CloudTrash_Click" Visibility="Collapsed" />
                                 <MenuFlyoutItem Text="Ayarlar" Click="OpenSettings_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
@@ -910,11 +905,6 @@
                                     <FontIcon Glyph="&#xE8E5;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
-                            <MenuFlyoutItem Text="Hızlı Bakış (Space)" Click="ContextQuickLook_Click">
-                                <MenuFlyoutItem.Icon>
-                                    <FontIcon Glyph="&#xE890;" />
-                                </MenuFlyoutItem.Icon>
-                            </MenuFlyoutItem>
                             <MenuFlyoutItem x:Name="ContextPinItem" Text="Kenar Çubuğuna Sabitle" Click="ContextPin_Click" Visibility="Visible">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon x:Name="ContextPinIcon" Glyph="&#xE718;" />
@@ -991,6 +981,21 @@
                             <MenuFlyoutItem Text="Yeniden Adlandır (F2)" Click="ContextRename_Click">
                                 <MenuFlyoutItem.Icon>
                                     <FontIcon Glyph="&#xE8AC;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem x:Name="ContextBatchRenameItem" Text="Toplu Yeniden Adlandır..." Click="ContextBatchRename_Click" Visibility="Collapsed">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE8AC;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem x:Name="ContextZipArchiveItem" Text="ZIP Olarak Arşivle..." Click="ContextZipArchive_Click">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xF012;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem x:Name="ContextZipExtractItem" Text="Buraya Çıkar..." Click="ContextZipExtract_Click" Visibility="Collapsed">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE8B7;" />
                                 </MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
                             <MenuFlyoutSeparator />

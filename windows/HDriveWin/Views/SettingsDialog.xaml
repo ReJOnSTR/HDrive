@@ -212,6 +212,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -312,6 +313,44 @@
                                     </StackPanel>
                                 </Grid>
                             </Button>
+
+                            <!-- SFTP -->
+                            <Button Grid.Row="2" Grid.Column="1" Tag="SFTP" Click="ProviderTile_Click" 
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="14,12"
+                                    Style="{StaticResource CardButtonStyle}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <views:ProviderLogoBadge ProviderTag="SFTP" BadgeSize="42" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                        <TextBlock Text="SFTP (SSH)" FontWeight="SemiBold" FontSize="13.5" />
+                                        <TextBlock Text="SSH Şifreli Dosya Aktarımı, Anahtar/Şifre" FontSize="11.5" 
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" 
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+                            </Button>
+
+                            <!-- FTP / FTPS -->
+                            <Button Grid.Row="3" Grid.Column="0" Tag="FTP" Click="ProviderTile_Click" 
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="14,12"
+                                    Style="{StaticResource CardButtonStyle}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <views:ProviderLogoBadge ProviderTag="FTP" BadgeSize="42" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                        <TextBlock Text="FTP / FTPS" FontWeight="SemiBold" FontSize="13.5" />
+                                        <TextBlock Text="Klasik FTP ve SSL/TLS (FTPS) Sunucuları" FontSize="11.5" 
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" 
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+                            </Button>
                         </Grid>
                     </StackPanel>
 
@@ -360,6 +399,8 @@
 
                                 <!-- SMB Alanları -->
                                 <TextBox x:Name="SmbShareBox" Header="Paylaşım Adı (Share)" PlaceholderText="Public, Data vb." Visibility="Collapsed" />
+                                <!-- SFTP Alanları -->
+                                <TextBox x:Name="SshKeyPathBox" Header="SSH Özel Anahtar Yolu (Opsiyonel)" PlaceholderText="C:\Users\ad\.ssh\id_ed25519" Visibility="Collapsed" />
                                 
                                 <!-- Kullanıcı Adı ve Şifre (Geniş 2 Sütunlu Düzen) -->
                                 <Grid ColumnSpacing="12">
@@ -454,7 +495,6 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="Windows 11 Gezgin Davranışları" FontWeight="SemiBold" FontSize="13.5" />
                             <TextBlock Text="• F2 veya gecikmeli tıklama ile doğrudan yerinde yeniden adlandırma aktiftir." FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                            <TextBlock Text="• Boşluk tuşu (Space) ile macOS benzeri Hızlı Bakış (Quick Look) penceresi açılır." FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             <TextBlock Text="• Ctrl+C / Ctrl+V gerçek dosya kopyalama ve masaüstüne yapıştırmayı destekler." FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             <TextBlock Text="• Boş alana fareyle tıklayıp sürükleyerek çoklu dosya seçebilirsiniz." FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                         </StackPanel>

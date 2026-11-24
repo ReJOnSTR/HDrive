@@ -79,7 +79,9 @@ public final class FilePreviewManager: ObservableObject {
     public static let shared = FilePreviewManager()
     
     @Published public var cachedImages: [String: NSImage] = [:]
+    @Published public var cachedLocalURLs: [String: URL] = [:]
     @Published public var loadingPreviewIDs: Set<String> = []
+    @Published public var failedPreviewIDs: Set<String> = []
     
     public let previewCacheDir: URL = {
         let paths = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
@@ -94,7 +96,7 @@ public final class FilePreviewManager: ObservableObject {
     private var previewGeneration = UUID()
     public func resetForAccount(_ config: CloudreveServerConfig, force: Bool = false) {
         let identity = OfflineStore.identity(config)
-        if force || accountIdentity != identity { accountIdentity = identity; previewGeneration = UUID(); cachedImages = [:]; loadingPreviewIDs = [] }
+        if force || accountIdentity != identity { accountIdentity = identity; previewGeneration = UUID(); cachedImages = [:]; cachedLocalURLs = [:]; loadingPreviewIDs = []; failedPreviewIDs = [] }
     }
     private func cacheURL(for file: RemoteFileItem, config: CloudreveServerConfig) -> URL {
         let key = S3Signing.hash(OfflineStore.identity(config) + "|" + file.href + "|" + String(file.size) + "|" + String(file.modificationDate?.timeIntervalSince1970 ?? -1))
@@ -163,23 +165,41 @@ public final class FilePreviewManager: ObservableObject {
     /// Hızlı Bakış (Quick Look) veya doğrudan inceleme için dosyanın yerel kopyasını garanti eder
     public func ensureLocalFile(file: RemoteFileItem, client: WebDAVClient, completion: @escaping (URL?) -> Void) {
         resetForAccount(client.config)
+        let identity = accountIdentity
+        let generation = previewGeneration
         if let local = resolvedLocalURL(for: file, client: client) {
-            completion(local)
+            DispatchQueue.main.async {
+                if self.accountIdentity == identity, self.previewGeneration == generation {
+                    self.cachedLocalURLs[file.id] = local
+                    self.failedPreviewIDs.remove(file.id)
+                }
+                completion(local)
+            }
             return
         }
+        if loadingPreviewIDs.contains(file.id) { return }
         
         let destURL = cacheURL(for: file, config: client.config)
-        loadingPreviewIDs.insert(file.id)
+        DispatchQueue.main.async {
+            self.failedPreviewIDs.remove(file.id)
+            self.loadingPreviewIDs.insert(file.id)
+        }
         
         client.downloadFile(href: file.href, to: destURL, progress: { _ in }) { [weak self] error in
             DispatchQueue.main.async {
                 self?.loadingPreviewIDs.remove(file.id)
-                if error == nil {
+                guard let self = self, self.accountIdentity == identity, self.previewGeneration == generation else {
+                    completion(nil)
+                    return
+                }
+                if error == nil, FileManager.default.fileExists(atPath: destURL.path) {
+                    self.cachedLocalURLs[file.id] = destURL
                     if file.isImage, let img = NSImage(contentsOf: destURL) {
-                        self?.cachedImages[file.id] = img
+                        self.cachedImages[file.id] = img
                     }
                     completion(destURL)
                 } else {
+                    self.failedPreviewIDs.insert(file.id)
                     completion(nil)
                 }
             }
@@ -187,55 +207,48 @@ public final class FilePreviewManager: ObservableObject {
     }
 }
 
-/// macOS Yerleşik Quick Look Önizleme Görünümü
-public struct QuickLookRepresentable: NSViewRepresentable {
+public struct QuickLookPreviewView: NSViewRepresentable {
     public let url: URL
-    
+
     public init(url: URL) {
         self.url = url
     }
-    
+
     public func makeNSView(context: Context) -> QLPreviewView {
         let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
-        view.previewItem = url as NSURL
-        view.autoresizingMask = [.width, .height]
+        view.autostarts = true
+        view.previewItem = url as QLPreviewItem
         return view
     }
-    
+
     public func updateNSView(_ nsView: QLPreviewView, context: Context) {
-        if (nsView.previewItem as? NSURL) != (url as NSURL) {
-            nsView.previewItem = url as NSURL
+        if (nsView.previewItem as? URL) != url {
+            nsView.previewItem = url as QLPreviewItem
         }
     }
 }
 
-/// macOS Yerleşik PDFKit Çok Sayfalı Önizleme Görünümü
-public struct PDFRepresentableView: NSViewRepresentable {
+public struct ScrollablePDFPreviewView: NSViewRepresentable {
     public let url: URL
-    
+
     public init(url: URL) {
         self.url = url
     }
-    
+
     public func makeNSView(context: Context) -> PDFView {
-        let pdfView = PDFView()
-        pdfView.autoScales = true
-        pdfView.displayMode = .singlePageContinuous
-        pdfView.displayDirection = .vertical
-        pdfView.displaysPageBreaks = true
-        pdfView.backgroundColor = .clear
-        if let doc = PDFDocument(url: url) {
-            pdfView.document = doc
-        }
-        return pdfView
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.displaysPageBreaks = true
+        view.backgroundColor = .textBackgroundColor
+        view.document = PDFDocument(url: url)
+        return view
     }
-    
-    public func updateNSView(_ pdfView: PDFView, context: Context) {
-        if pdfView.document?.documentURL != url {
-            if let doc = PDFDocument(url: url) {
-                pdfView.document = doc
-                pdfView.autoScales = true
-            }
+
+    public func updateNSView(_ nsView: PDFView, context: Context) {
+        if nsView.document?.documentURL != url {
+            nsView.document = PDFDocument(url: url)
         }
     }
 }
