@@ -2352,6 +2352,17 @@ public sealed partial class MainWindow : Window
         if (failures > 0) ShowStatusMessage($"{failures} öge yeniden adlandırılamadı.", isError: true);
     }
 
+    private void ShowStatusMessage(string message, bool isError = false)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (SyncStatusText != null)
+            {
+                SyncStatusText.Text = message;
+            }
+        });
+    }
+
     private async void ContextZipArchive_Click(object sender, RoutedEventArgs e)
     {
         var targets = GetSelectedItems();
