@@ -6,7 +6,7 @@ using HDriveWin.Models;
 string[] expectedProperties =
 [
     "Id", "Name", "ServerURL", "Username", "Password", "Protocol", "BucketName",
-    "Region", "SmbShareName", "ClientId", "ClientSecret", "RefreshToken",
+    "Region", "SmbShareName", "SshKeyPath", "ClientId", "ClientSecret", "RefreshToken",
     "AutoSyncEnabled", "IsConnected"
 ];
 
@@ -23,6 +23,7 @@ foreach (var protocol in Enum.GetValues<StorageProtocol>())
         BucketName = "test-bucket",
         Region = "eu-west-1",
         SmbShareName = "test-share",
+        SshKeyPath = "test-key",
         ClientId = "test-client",
         ClientSecret = "test-secret",
         RefreshToken = "test-token",
