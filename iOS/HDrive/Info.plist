@@ -3,7 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<string>tr</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>tr</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>HDrive</string>
 	<key>CFBundleExecutable</key>
@@ -38,6 +43,25 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>All Files</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.item</string>
+				<string>public.data</string>
+				<string>public.content</string>
+				<string>public.image</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIRequiresPersistentWiFi</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
@@ -45,12 +69,15 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_webdav._tcp</string>
+		<string>_smb._tcp</string>
 		<string>_http._tcp</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>HDrive, fotoğraflarınızı ve videolarınızı bilgisayarınıza aktarabilmeniz için fotoğraf arşivinize erişim ister.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>HDrive, bilgisayar ekranındaki QR kodu tarayarak kablosuz dosya aktarımı başlatmak için kameranızı kullanır.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>HDrive, uygulamayı ve bulut dosyalarınızı korumak için Face ID kullanır.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

@@ -5,6 +5,7 @@
 
 import SwiftUI
 import AppKit
+import AVKit
 import UniformTypeIdentifiers
 import Network
 import ObjectiveC
@@ -4761,6 +4762,8 @@ public struct NativeExplorerView: View {
                     Group {
                         if file.isPDF {
                             ScrollablePDFPreviewView(url: previewURL)
+                        } else if NativeMacVideoPlayerView.isPlayableMedia(previewURL) {
+                            NativeMacVideoPlayerView(url: previewURL)
                         } else {
                             QuickLookPreviewView(url: previewURL)
                         }
@@ -7158,5 +7161,39 @@ struct ToolbarCustomizationSheet: View {
             .background(Color(NSColor.windowBackgroundColor))
         }
         .frame(minWidth: 720, idealWidth: 760, maxWidth: 840, minHeight: 520, idealHeight: 560, maxHeight: 680)
+    }
+}
+
+
+private struct NativeMacVideoPlayerView: NSViewRepresentable {
+    let url: URL
+
+    static func isPlayableMedia(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ["mp4", "mov", "m4v", "avi", "mkv", "webm", "mp3", "m4a", "wav", "aac", "flac"].contains(ext)
+    }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        let player = AVPlayer(url: url)
+        view.player = player
+        player.play()
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if let current = (nsView.player?.currentItem?.asset as? AVURLAsset)?.url, current != url {
+            nsView.player?.pause()
+            let player = AVPlayer(url: url)
+            nsView.player = player
+            player.play()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: ()) {
+        nsView.player?.pause()
+        nsView.player = nil
     }
 }

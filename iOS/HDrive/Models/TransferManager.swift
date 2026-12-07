@@ -107,21 +107,41 @@ public final class TransferManager: NSObject, ObservableObject, URLSessionDownlo
         config.timeoutIntervalForResource = 3600
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: OperationQueue.main)
         
-        do {
-            items = try journal.load().compactMap { record in
-                guard let direction = TransferDirection(rawValue: record.direction) else { return nil }
-                let item = TransferItem(id: record.id, fileName: record.fileName, remotePath: record.remotePath,
-                    localURL: URL(fileURLWithPath: record.localPath), direction: direction, totalBytes: record.totalBytes)
-                item.accountID = record.accountID; item.storageIdentity = record.identity
-                let saved = TransferStatus(rawValue: record.status) ?? .paused
-                item.status = saved == .completed || saved == .cancelled ? saved : .paused
-                return item
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let loaded: [TransferItem] = try self.journal.load().compactMap { record in
+                    guard let direction = TransferDirection(rawValue: record.direction) else { return nil }
+                    let item = TransferItem(id: record.id, fileName: record.fileName, remotePath: record.remotePath,
+                        localURL: URL(fileURLWithPath: record.localPath), direction: direction, totalBytes: record.totalBytes)
+                    item.accountID = record.accountID; item.storageIdentity = record.identity
+                    let saved = TransferStatus(rawValue: record.status) ?? .paused
+                    item.status = saved == .completed || saved == .cancelled ? saved : .paused
+                    return item
+                }
+                DispatchQueue.main.async {
+                    if self.items.isEmpty {
+                        self.items = loaded
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.persistenceError = "Aktarım kuyruğu kurtarılamadı; kayıt korundu: " + error.localizedDescription
+                }
             }
-        } catch { persistenceError = "Aktarım kuyruğu kurtarılamadı; kayıt korundu: " + error.localizedDescription }
+        }
+    }
 
-        // Periyodik hız hesaplayıcı (Her 1 saniyede bir)
-        self.speedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.calculateSpeeds()
+    private func updateSpeedTimerState() {
+        if isTransferring {
+            if speedTimer == nil {
+                speedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                    self?.calculateSpeeds()
+                }
+            }
+        } else {
+            speedTimer?.invalidate()
+            speedTimer = nil
         }
     }
     
@@ -247,6 +267,7 @@ public final class TransferManager: NSObject, ObservableObject, URLSessionDownlo
                         item.progress = 1.0
                         item.transferredBytes = item.totalBytes
                         item.speedBytesPerSec = 0
+                        self.recordCompletionInActivityHistory(item)
                     }
                     self.processQueue()
                 }
@@ -294,6 +315,7 @@ public final class TransferManager: NSObject, ObservableObject, URLSessionDownlo
                         item.progress = 1.0
                         item.transferredBytes = item.totalBytes
                         item.speedBytesPerSec = 0
+                        self.recordCompletionInActivityHistory(item)
                     }
                     self.processQueue()
                 }
@@ -448,11 +470,32 @@ public final class TransferManager: NSObject, ObservableObject, URLSessionDownlo
             }
             
             item.speedBytesPerSec = 0
+            if item.status == .completed {
+                self.recordCompletionInActivityHistory(item)
+            }
             self.taskMap.removeValue(forKey: task.taskIdentifier)
             self.processQueue()
         }
     }
     
+    private func recordCompletionInActivityHistory(_ item: TransferItem) {
+        let kind: MobileActivityKind = (item.direction == .upload) ? .uploaded : .downloaded
+        let serverName = CloudreveManager.shared.servers.first(where: { $0.id == item.accountID })?.name ?? (item.client?.config.name ?? "Bulut")
+        let folderPath = (item.remotePath as NSString).deletingLastPathComponent
+        let cleanFolder = folderPath == "/" ? "" : folderPath
+        Task { @MainActor in
+            MobileActivityStore.shared.record(
+                title: item.fileName,
+                subtitle: serverName,
+                kind: kind,
+                accountID: item.accountID,
+                remotePath: item.remotePath,
+                folderPath: cleanFolder,
+                isDirectory: false
+            )
+        }
+    }
+
     // MARK: - Yardımcı Hesaplamalar
     
     private func calculateSpeeds() {
@@ -487,6 +530,7 @@ public final class TransferManager: NSObject, ObservableObject, URLSessionDownlo
         let active = items.filter { $0.status == .running || $0.status == .queued }
         self.activeTransfersCount = active.count
         self.isTransferring = !active.isEmpty
+        self.updateSpeedTimerState()
         
         let runningItems = items.filter { $0.status == .running }
         if !runningItems.isEmpty {

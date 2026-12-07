@@ -7,6 +7,7 @@ import SwiftUI
 
 public struct SettingsView: View {
     @ObservedObject var config = ServerConfig.shared
+    @ObservedObject private var lockManager = AppLockManager.shared
     @State private var portString: String = "8080"
     @State private var showingRestartAlert = false
     @AppStorage("HDriveLanguage") private var language = "system"
@@ -20,6 +21,13 @@ public struct SettingsView: View {
                     Text(L10n.text("Sistem Dili")).tag("system")
                     Text("Türkçe").tag("tr")
                     Text("English").tag("en")
+                }
+                .onChange(of: language) { newLang in
+                    if newLang == "tr" || newLang == "en" {
+                        UserDefaults.standard.set([newLang], forKey: "AppleLanguages")
+                    } else {
+                        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+                    }
                 }
                 Text("Dil değişikliği sonraki açılışta tüm ekranlara uygulanır.").font(.caption)
             }
@@ -49,27 +57,22 @@ public struct SettingsView: View {
                     }
             }
             
-            Section(header: Text("Güvenlik & Parola"), footer: Text("Parola koruması açıldığında, PC veya Web üzerinden bağlanırken bu kullanıcı adı ve şifre istenir.")) {
-                Toggle("Parola Koruması", isOn: $config.requiresAuth)
-                
-                if config.requiresAuth {
-                    HStack {
-                        Text("Kullanıcı Adı")
-                        Spacer()
-                        TextField("admin", text: $config.username)
-                            .multilineTextAlignment(.trailing)
+            Section(
+                header: Text("Güvenlik"),
+                footer: Text("Açıldığında uygulama her açılışta ve arka plandan dönüşte Face ID ile korunur.")
+            ) {
+                Toggle(isOn: Binding(
+                    get: { lockManager.isFaceIDEnabled },
+                    set: { newValue in
+                        lockManager.setFaceIDEnabled(newValue)
                     }
-                    
-                    HStack {
-                        Text("Şifre")
-                        Spacer()
-                        SecureField("hdrive", text: $config.password)
-                            .multilineTextAlignment(.trailing)
-                    }
+                )) {
+                    Label("Face ID Kilidi", systemImage: "faceid")
                 }
             }
             
             Section(L10n.text("Dosyalar")) {
+                NavigationLink("Yerel ve Çevrimdışı Dosyalar") { FileBrowserView() }
                 NavigationLink("Çevrimdışı Dosyalar, Önbellek ve Çöp Kutusu") { WorkspaceSettingsView() }
             }
             Section(header: Text(L10n.text("Uygulama Hakkında"))) {
@@ -94,7 +97,7 @@ public struct SettingsView: View {
             }
         }
         .navigationTitle("Ayarlar")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             portString = "\(config.port)"
         }

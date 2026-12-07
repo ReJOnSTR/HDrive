@@ -886,12 +886,30 @@
                                         <Image x:Name="PreviewImage" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                                     </ScrollViewer>
 
+                                    <!-- Video / Ses Oynatıcı -->
+                                    <MediaPlayerElement x:Name="PreviewVideoPlayer"
+                                                        AreTransportControlsEnabled="True"
+                                                        AutoPlay="False"
+                                                        Stretch="Uniform"
+                                                        Visibility="Collapsed" />
+
                                     <!-- Metin / Kod / Belge Dosyası Canlı Önizlemesi -->
-                                    <Border Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
-                                        <ScrollViewer x:Name="PreviewTextScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                    <Border x:Name="PreviewTextBorder" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10" Visibility="Collapsed">
+                                        <ScrollViewer x:Name="PreviewTextScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Visibility="Visible">
                                             <TextBlock x:Name="PreviewTextContent" FontFamily="Consolas, Cascadia Code, Courier New" FontSize="11.5" LineHeight="17" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                                         </ScrollViewer>
                                     </Border>
+
+                                    <!-- Çok Sayfalı PDF Önizlemesi -->
+                                    <ScrollViewer x:Name="PreviewPdfScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+                                        <ItemsControl x:Name="PreviewPdfPages">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Image Source="{Binding}" Stretch="Uniform" Margin="0,0,0,8" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
                                 </Grid>
                             </Grid>
                         </Grid>

@@ -193,6 +193,7 @@ public struct FileBrowserView: View {
             Button(L10n.text("Atla")) { importNext(policy: .skip) }
             Button("İçe Aktarmayı İptal Et", role: .cancel) { importQueue = [] }
         }
+        .toolbar(selecting ? .hidden : .visible, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             if selecting {
                 HStack {
@@ -216,7 +217,15 @@ public struct FileBrowserView: View {
     private var filteredItems: [FileItem] {
         let list = items.filter { item in
             let matchesCategory = (selectedCategory == .all) || item.isDirectory || (item.category == selectedCategory)
-            let matchesSearch = searchText.isEmpty || item.name.localizedCaseInsensitiveContains(searchText)
+            let normQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(with: Locale(identifier: "tr_TR"))
+                .replacingOccurrences(of: "ı", with: "i")
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
+            let normName = item.name
+                .lowercased(with: Locale(identifier: "tr_TR"))
+                .replacingOccurrences(of: "ı", with: "i")
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
+            let matchesSearch = normQuery.isEmpty || normName.contains(normQuery)
             return matchesCategory && matchesSearch
         }
         

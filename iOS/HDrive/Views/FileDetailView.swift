@@ -5,13 +5,16 @@
 
 import SwiftUI
 import AVKit
+import AVFoundation
 import PDFKit
+import QuickLook
 
 public struct FileDetailView: View {
     public let file: FileItem
     
     @State private var textContent: String = ""
     @State private var isSharing = false
+    @State private var isQuickLooking = false
     
     public init(file: FileItem) {
         self.file = file
@@ -23,7 +26,7 @@ public struct FileDetailView: View {
                 // 1. Önizleme Penceresi
                 previewContent
                     .frame(maxWidth: .infinity)
-                    .frame(minHeight: 280, maxHeight: 420)
+                    .frame(minHeight: 340, maxHeight: 540)
                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                     .cornerRadius(18)
                     .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
@@ -37,7 +40,10 @@ public struct FileDetailView: View {
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button(action: { isQuickLooking = true }) {
+                    Image(systemName: "eye")
+                }
                 Button(action: { isSharing = true }) {
                     Image(systemName: "square.and.arrow.up")
                 }
@@ -45,6 +51,26 @@ public struct FileDetailView: View {
         }
         .sheet(isPresented: $isSharing) {
             ShareSheet(activityItems: [file.url])
+        }
+        .fullScreenCover(isPresented: $isQuickLooking) {
+            NavigationStack {
+                MobileQuickLookView(url: file.url)
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle(file.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(action: { isQuickLooking = false }) {
+                                Image(systemName: "xmark")
+                            }
+                            .accessibilityLabel("Kapat")
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            ShareLink(item: file.url)
+                        }
+                    }
+            }
+            .tint(.primary)
         }
         .onAppear {
             loadTextContentIfNeeded()
@@ -67,7 +93,7 @@ public struct FileDetailView: View {
             }
             
         case .video:
-            VideoPlayer(player: AVPlayer(url: file.url))
+            MobileVideoPlayerView(url: file.url)
                 .cornerRadius(14)
             
         case .audio:
@@ -77,8 +103,9 @@ public struct FileDetailView: View {
                     .foregroundColor(.pink)
                 Text(file.name)
                     .font(.headline)
-                VideoPlayer(player: AVPlayer(url: file.url))
-                    .frame(height: 50)
+                MobileVideoPlayerView(url: file.url)
+                    .frame(height: 180)
+                    .cornerRadius(12)
             }
             .padding(24)
             
@@ -94,11 +121,13 @@ public struct FileDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                fallbackIconView
+                MobileQuickLookView(url: file.url)
+                    .cornerRadius(14)
             }
             
         default:
-            fallbackIconView
+            MobileQuickLookView(url: file.url)
+                .cornerRadius(14)
         }
     }
     
@@ -168,9 +197,77 @@ struct PDFViewer: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let pdfView = PDFView()
         pdfView.autoScales = true
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.displayDirection = .vertical
+        pdfView.displaysPageBreaks = true
         pdfView.document = PDFDocument(url: url)
         return pdfView
     }
     
     func updateUIView(_ uiView: PDFView, context: Context) {}
+}
+
+// MARK: - iOS Quick Look (Excel, Word, PowerPoint, PDF, Görsel vb. Tüm Türler)
+public struct MobileQuickLookView: UIViewControllerRepresentable {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    public func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    public func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {
+        context.coordinator.url = url
+        uiViewController.reloadData()
+    }
+
+    public final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        var url: URL
+        init(url: URL) { self.url = url }
+        public func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        public func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+
+public struct MobileVideoPlayerView: UIViewControllerRepresentable {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public static func isPlayableMedia(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ["mp4", "mov", "m4v", "avi", "mkv", "webm", "mp3", "m4a", "wav", "aac", "flac"].contains(ext)
+    }
+
+    public func makeUIViewController(context: Context) -> AVPlayerViewController {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let controller = AVPlayerViewController()
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        controller.videoGravity = .resizeAspect
+        let player = AVPlayer(url: url)
+        controller.player = player
+        player.play()
+        return controller
+    }
+
+    public func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if let current = (uiViewController.player?.currentItem?.asset as? AVURLAsset)?.url, current != url {
+            uiViewController.player?.pause()
+            let player = AVPlayer(url: url)
+            uiViewController.player = player
+            player.play()
+        }
+    }
+
+    public static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player = nil
+    }
 }

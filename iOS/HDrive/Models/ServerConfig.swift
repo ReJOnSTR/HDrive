@@ -29,27 +29,40 @@ public final class ServerConfig: ObservableObject {
     @Published public var freeDiskSpace: Int64 = 0
     @Published public var usedDiskSpace: Int64 = 0
     
-    private init() {
-        updateDiskSpace()
-        refreshIPAddress()
-    }
-    
+    private init() {}
+
     public func refreshIPAddress() {
-        self.localIPAddress = NetworkUtils.getLocalIPAddress() ?? "127.0.0.1"
-        self.serverAddress = "http://\(localIPAddress):\(port)"
+        let currentPort = port
+        DispatchQueue.global(qos: .utility).async {
+            let ip = NetworkUtils.getLocalIPAddress() ?? "127.0.0.1"
+            let addr = "http://\(ip):\(currentPort)"
+            DispatchQueue.main.async {
+                self.localIPAddress = ip
+                self.serverAddress = addr
+            }
+        }
     }
-    
+
     public func updateDiskSpace() {
-        do {
-            let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
-            let values = try docURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
-            self.totalDiskSpace = Int64(values.volumeTotalCapacity ?? 0)
-            self.freeDiskSpace = values.volumeAvailableCapacityForImportantUsage ?? 0
-            self.usedDiskSpace = max(0, totalDiskSpace - freeDiskSpace)
-        } catch {
-            self.totalDiskSpace = 0
-            self.freeDiskSpace = 0
-            self.usedDiskSpace = 0
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let docURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
+                let values = try docURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+                let total = Int64(values.volumeTotalCapacity ?? 0)
+                let free = values.volumeAvailableCapacityForImportantUsage ?? 0
+                let used = max(0, total - free)
+                DispatchQueue.main.async {
+                    self.totalDiskSpace = total
+                    self.freeDiskSpace = free
+                    self.usedDiskSpace = used
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.totalDiskSpace = 0
+                    self.freeDiskSpace = 0
+                    self.usedDiskSpace = 0
+                }
+            }
         }
     }
     

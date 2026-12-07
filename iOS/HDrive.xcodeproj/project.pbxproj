@@ -7,11 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-        110100202C8C000100000020 /* Localization in Resources */ = {isa = PBXBuildFile; fileRef = 110200202C8C000100000020 /* Localization */; };
-        110100192C8C000100000019 /* FolderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200192C8C000100000019 /* FolderSync.swift */; };
-        110100182C8C000100000018 /* WorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200182C8C000100000018 /* WorkspaceViews.swift */; };
-        110100172C8C000100000017 /* S3Storage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200172C8C000100000017 /* S3Storage.swift */; };
-        110100162C8C000100000016 /* StorageSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200162C8C000100000016 /* StorageSecurity.swift */; };
 		110100012C8C000100000001 /* HDriveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200012C8C000100000001 /* HDriveApp.swift */; };
 		110100022C8C000100000002 /* FileItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200022C8C000100000002 /* FileItem.swift */; };
 		110100032C8C000100000003 /* ServerConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200032C8C000100000003 /* ServerConfig.swift */; };
@@ -32,14 +27,50 @@
 		110100132C8C000100000013 /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200132C8C000100000013 /* KeychainHelper.swift */; };
 		110100142C8C000100000014 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200142C8C000100000014 /* NetworkMonitor.swift */; };
 		110100152C8C000100000015 /* SyncLogManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200152C8C000100000015 /* SyncLogManager.swift */; };
+		110100162C8C000100000016 /* StorageSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200162C8C000100000016 /* StorageSecurity.swift */; };
+		110100172C8C000100000017 /* S3Storage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200172C8C000100000017 /* S3Storage.swift */; };
+		110100182C8C000100000018 /* WorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200182C8C000100000018 /* WorkspaceViews.swift */; };
+		110100192C8C000100000019 /* FolderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200192C8C000100000019 /* FolderSync.swift */; };
+		110100202C8C000100000020 /* ../Resources/Localization in Resources */ = {isa = PBXBuildFile; fileRef = 110200202C8C000100000020 /* ../Resources/Localization */; };
+		110100212C8C000100000021 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110200212C8C000100000021 /* Assets.xcassets */; };
+		110100302C8C000100000030 /* HDriveShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 110200302C8C000100000030 /* HDriveShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		110100312C8C000100000031 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200312C8C000100000031 /* ShareViewController.swift */; };
+		110100322C8C000100000032 /* FileItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200022C8C000100000002 /* FileItem.swift */; };
+		110100332C8C000100000033 /* ServerConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200032C8C000100000003 /* ServerConfig.swift */; };
+		110100342C8C000100000034 /* NetworkUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200042C8C000100000004 /* NetworkUtils.swift */; };
+		110100352C8C000100000035 /* WebDAVClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200102C8C000100000010 /* WebDAVClient.swift */; };
+		110100362C8C000100000036 /* S3Storage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200172C8C000100000017 /* S3Storage.swift */; };
+		110100372C8C000100000037 /* StorageSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200162C8C000100000016 /* StorageSecurity.swift */; };
+		110100382C8C000100000038 /* CloudreveManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200112C8C000100000011 /* CloudreveManager.swift */; };
+		110100392C8C000100000039 /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200132C8C000100000013 /* KeychainHelper.swift */; };
+		1101003A2C8C00010000003A /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110200142C8C000100000014 /* NetworkMonitor.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		110C00012C8C000100000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 110900012C8C000100000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 110500022C8C000100000002;
+			remoteInfo = HDriveShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		110E00012C8C000100000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				110100302C8C000100000030 /* HDriveShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
-        110200202C8C000100000020 /* Localization */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ../Resources/Localization; sourceTree = SOURCE_ROOT; };
-        110200192C8C000100000019 /* FolderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderSync.swift; sourceTree = "<group>"; };
-        110200182C8C000100000018 /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
-        110200172C8C000100000017 /* S3Storage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = S3Storage.swift; sourceTree = "<group>"; };
-        110200162C8C000100000016 /* StorageSecurity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageSecurity.swift; sourceTree = "<group>"; };
 		110200002C8C000100000000 /* HDrive.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HDrive.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		110200012C8C000100000001 /* HDriveApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDriveApp.swift; sourceTree = "<group>"; };
 		110200022C8C000100000002 /* FileItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileItem.swift; sourceTree = "<group>"; };
@@ -62,10 +93,28 @@
 		110200132C8C000100000013 /* KeychainHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainHelper.swift; sourceTree = "<group>"; };
 		110200142C8C000100000014 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
 		110200152C8C000100000015 /* SyncLogManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncLogManager.swift; sourceTree = "<group>"; };
+		110200162C8C000100000016 /* StorageSecurity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageSecurity.swift; sourceTree = "<group>"; };
+		110200172C8C000100000017 /* S3Storage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = S3Storage.swift; sourceTree = "<group>"; };
+		110200182C8C000100000018 /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
+		110200192C8C000100000019 /* FolderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderSync.swift; sourceTree = "<group>"; };
+		110200202C8C000100000020 /* ../Resources/Localization */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ../Resources/Localization; sourceTree = SOURCE_ROOT; };
+		110200212C8C000100000021 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = HDrive/Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
+		110200302C8C000100000030 /* HDriveShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HDriveShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		110200312C8C000100000031 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		110200322C8C000100000032 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		110200332C8C000100000033 /* HDrive.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HDrive.entitlements; sourceTree = "<group>"; };
+		110200342C8C000100000034 /* HDriveShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HDriveShare.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		110300012C8C000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		110300022C8C000100000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -79,7 +128,9 @@
 			isa = PBXGroup;
 			children = (
 				110400022C8C000100000002 /* HDrive */,
+				110400092C8C000100000009 /* HDriveShare */,
 				110400032C8C000100000003 /* Products */,
+				EB11B39E30C157DA00F8B001 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -92,14 +143,26 @@
 				110400072C8C000100000007 /* Views */,
 				110400082C8C000100000008 /* Resources */,
 				1102000F2C8C00010000000F /* Info.plist */,
+				110200332C8C000100000033 /* HDrive.entitlements */,
 			);
 			path = HDrive;
+			sourceTree = "<group>";
+		};
+		110400092C8C000100000009 /* HDriveShare */ = {
+			isa = PBXGroup;
+			children = (
+				110200312C8C000100000031 /* ShareViewController.swift */,
+				110200322C8C000100000032 /* Info.plist */,
+				110200342C8C000100000034 /* HDriveShare.entitlements */,
+			);
+			path = HDriveShare;
 			sourceTree = "<group>";
 		};
 		110400032C8C000100000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				110200002C8C000100000000 /* HDrive.app */,
+				110200302C8C000100000030 /* HDriveShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -119,9 +182,9 @@
 				110200032C8C000100000003 /* ServerConfig.swift */,
 				110200042C8C000100000004 /* NetworkUtils.swift */,
 				110200102C8C000100000010 /* WebDAVClient.swift */,
-                110200172C8C000100000017 /* S3Storage.swift */,
-                110200162C8C000100000016 /* StorageSecurity.swift */,
-                110200192C8C000100000019 /* FolderSync.swift */,
+				110200172C8C000100000017 /* S3Storage.swift */,
+				110200162C8C000100000016 /* StorageSecurity.swift */,
+				110200192C8C000100000019 /* FolderSync.swift */,
 				110200112C8C000100000011 /* CloudreveManager.swift */,
 				1102000C2C8C00010000000C /* TransferManager.swift */,
 				110200132C8C000100000013 /* KeychainHelper.swift */,
@@ -150,7 +213,7 @@
 				1102000B2C8C00010000000B /* FileDetailView.swift */,
 				1102000D2C8C00010000000D /* SettingsView.swift */,
 				110200122C8C000100000012 /* CloudreveMobileView.swift */,
-                110200182C8C000100000018 /* WorkspaceViews.swift */,
+				110200182C8C000100000018 /* WorkspaceViews.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -163,6 +226,15 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		EB11B39E30C157DA00F8B001 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				110200202C8C000100000020 /* ../Resources/Localization */,
+				110200212C8C000100000021 /* Assets.xcassets */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -173,17 +245,44 @@
 				110700012C8C000100000001 /* Sources */,
 				110300012C8C000100000001 /* Frameworks */,
 				110800012C8C000100000001 /* Resources */,
+				110E00012C8C000100000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				110D00012C8C000100000001 /* PBXTargetDependency */,
 			);
 			name = HDrive;
 			productName = HDrive;
 			productReference = 110200002C8C000100000000 /* HDrive.app */;
 			productType = "com.apple.product-type.application";
 		};
+		110500022C8C000100000002 /* HDriveShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110600022C8C000100000002 /* Build configuration list for PBXNativeTarget "HDriveShare" */;
+			buildPhases = (
+				110700022C8C000100000002 /* Sources */,
+				110300022C8C000100000002 /* Frameworks */,
+				110800022C8C000100000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HDriveShare;
+			productName = HDriveShare;
+			productReference = 110200302C8C000100000030 /* HDriveShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
+
+/* Begin PBXTargetDependency section */
+		110D00012C8C000100000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 110500022C8C000100000002 /* HDriveShare */;
+			targetProxy = 110C00012C8C000100000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		110900012C8C000100000001 /* Project object */ = {
@@ -211,6 +310,7 @@
 			projectRoot = "";
 			targets = (
 				110500012C8C000100000001 /* HDrive */,
+				110500022C8C000100000002 /* HDriveShare */,
 			);
 		};
 /* End PBXProject section */
@@ -220,8 +320,16 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-                110100202C8C000100000020 /* Localization in Resources */,
+				110100202C8C000100000020 /* ../Resources/Localization in Resources */,
 				1101000E2C8C00010000000E /* WebAssets in Resources */,
+				110100212C8C000100000021 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		110800022C8C000100000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -246,15 +354,32 @@
 				1101000C2C8C00010000000C /* TransferManager.swift in Sources */,
 				1101000D2C8C00010000000D /* SettingsView.swift in Sources */,
 				110100102C8C000100000010 /* WebDAVClient.swift in Sources */,
-                110100172C8C000100000017 /* S3Storage.swift in Sources */,
-                110100162C8C000100000016 /* StorageSecurity.swift in Sources */,
-                110100192C8C000100000019 /* FolderSync.swift in Sources */,
+				110100172C8C000100000017 /* S3Storage.swift in Sources */,
+				110100162C8C000100000016 /* StorageSecurity.swift in Sources */,
+				110100192C8C000100000019 /* FolderSync.swift in Sources */,
 				110100112C8C000100000011 /* CloudreveManager.swift in Sources */,
 				110100122C8C000100000012 /* CloudreveMobileView.swift in Sources */,
-                110100182C8C000100000018 /* WorkspaceViews.swift in Sources */,
+				110100182C8C000100000018 /* WorkspaceViews.swift in Sources */,
 				110100132C8C000100000013 /* KeychainHelper.swift in Sources */,
 				110100142C8C000100000014 /* NetworkMonitor.swift in Sources */,
 				110100152C8C000100000015 /* SyncLogManager.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		110700022C8C000100000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				110100312C8C000100000031 /* ShareViewController.swift in Sources */,
+				110100322C8C000100000032 /* FileItem.swift in Sources */,
+				110100332C8C000100000033 /* ServerConfig.swift in Sources */,
+				110100342C8C000100000034 /* NetworkUtils.swift in Sources */,
+				110100352C8C000100000035 /* WebDAVClient.swift in Sources */,
+				110100362C8C000100000036 /* S3Storage.swift in Sources */,
+				110100372C8C000100000037 /* StorageSecurity.swift in Sources */,
+				110100382C8C000100000038 /* CloudreveManager.swift in Sources */,
+				110100392C8C000100000039 /* KeychainHelper.swift in Sources */,
+				1101003A2C8C00010000003A /* NetworkMonitor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -315,9 +440,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = HDrive/HDrive.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
+				DEVELOPMENT_TEAM = 974S9GB39V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HDrive/Info.plist;
@@ -325,7 +452,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.12;
+				MARKETING_VERSION = 1.4.14;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -338,9 +465,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = HDrive/HDrive.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
+				DEVELOPMENT_TEAM = 974S9GB39V;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HDrive/Info.plist;
@@ -348,7 +477,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.12;
+				MARKETING_VERSION = 1.4.14;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -357,18 +486,55 @@
 			};
 			name = Release;
 		};
+		110B00052C8C000100000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = HDriveShare/HDriveShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 974S9GB39V;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HDriveShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.4.14;
+				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive.ShareExtension;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		110B00062C8C000100000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = HDriveShare/HDriveShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 974S9GB39V;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = HDriveShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.4.14;
+				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive.ShareExtension;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		110A00012C8C000100000001 /* Build configuration list for PBXProject "HDrive" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				110B00012C8C000100000001 /* Debug */,
-				110B00022C8C000100000002 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
 		110600012C8C000100000001 /* Build configuration list for PBXNativeTarget "HDrive" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -378,8 +544,25 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		110600022C8C000100000002 /* Build configuration list for PBXNativeTarget "HDriveShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				110B00052C8C000100000005 /* Debug */,
+				110B00062C8C000100000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		110A00012C8C000100000001 /* Build configuration list for PBXProject "HDrive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				110B00012C8C000100000001 /* Debug */,
+				110B00022C8C000100000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
-
 	};
 	rootObject = 110900012C8C000100000001 /* Project object */;
 }

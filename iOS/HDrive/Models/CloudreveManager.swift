@@ -31,8 +31,48 @@ public final class CloudreveManager: ObservableObject {
         self.deleteSecret = deleteSecret
         let activeID = defaults.string(forKey: "HDrive_ActiveServerID")
         loadServers()
-        activeServer = servers.first { $0.id.uuidString == activeID && $0.isConnected }
+        let active = servers.first { $0.id.uuidString == activeID && $0.isConnected }
             ?? servers.first { $0.isConnected }
+        activeServer = active
+        if !servers.isEmpty {
+            let activeString = active?.id.uuidString ?? ""
+            let snapshot = servers
+            DispatchQueue.global(qos: .utility).async {
+                if KeychainHelper.shared.get(account: "HDrive_SharedServersJSON") == nil {
+                    let sanitized = snapshot.map { server -> CloudreveServerConfig in
+                        var safe = server
+                        safe.password = ""
+                        safe.refreshToken = ""
+                        safe.clientSecret = ""
+                        return safe
+                    }
+                    if let data = try? JSONEncoder().encode(sanitized),
+                       let json = String(data: data, encoding: .utf8) {
+                        _ = KeychainHelper.shared.save(password: json, for: "HDrive_SharedServersJSON")
+                    }
+                }
+                if KeychainHelper.shared.get(account: "HDrive_SharedActiveServerID") != activeString {
+                    _ = KeychainHelper.shared.save(password: activeString, for: "HDrive_SharedActiveServerID")
+                }
+            }
+        }
+    }
+
+    public static func loadSharedServersFromKeychain() -> (servers: [CloudreveServerConfig], activeID: UUID?) {
+        guard let json = KeychainHelper.shared.get(account: "HDrive_SharedServersJSON"),
+              let data = json.data(using: .utf8),
+              let saved = try? JSONDecoder().decode([CloudreveServerConfig].self, from: data) else {
+            return ([], nil)
+        }
+        let restored = saved.map { server -> CloudreveServerConfig in
+            var s = server
+            s.password = KeychainHelper.shared.get(account: server.id.uuidString) ?? s.password
+            s.refreshToken = KeychainHelper.shared.get(account: server.id.uuidString + "_rt") ?? s.refreshToken
+            s.clientSecret = KeychainHelper.shared.get(account: server.id.uuidString + "_cs") ?? s.clientSecret
+            return s
+        }
+        let activeID = KeychainHelper.shared.get(account: "HDrive_SharedActiveServerID").flatMap(UUID.init(uuidString:))
+        return (restored, activeID)
     }
 
     private func storeSecrets(_ server: CloudreveServerConfig) -> Bool {
@@ -120,6 +160,10 @@ public final class CloudreveManager: ObservableObject {
             let data = try JSONEncoder().encode(sanitized)
             defaults.set(data, forKey: userDefaultsKey)
             defaults.set(data, forKey: userDefaultsKey + "_backup")
+            if let json = String(data: data, encoding: .utf8) {
+                _ = saveSecret("HDrive_SharedServersJSON", json)
+            }
+            _ = saveSecret("HDrive_SharedActiveServerID", activeServer?.id.uuidString ?? "")
             return true
         } catch {
             lastError = "Hesaplar kaydedilemedi: " + error.localizedDescription
@@ -137,14 +181,20 @@ public final class CloudreveManager: ObservableObject {
                 saved = try JSONDecoder().decode([CloudreveServerConfig].self, from: backup)
                 lastError = "Hesap kaydı yedekten kurtarıldı."
             }
+            var needsMigration = false
             servers = saved.map { server in
                 var restored = server
+                if !server.password.isEmpty || !server.refreshToken.isEmpty || !server.clientSecret.isEmpty {
+                    needsMigration = true
+                }
                 restored.password = readSecret(server.id.uuidString) ?? server.password
                 restored.refreshToken = readSecret(server.id.uuidString + "_rt") ?? server.refreshToken
                 restored.clientSecret = readSecret(server.id.uuidString + "_cs") ?? server.clientSecret
                 return restored
             }
-            persist() // Migrate old plaintext values only after secure storage succeeds.
+            if needsMigration {
+                persist() // Migrate old plaintext values only after secure storage succeeds.
+            }
         } catch {
             loadFailed = true
             lastError = "Hesap kaydı okunamadı; dosya korundu: " + error.localizedDescription

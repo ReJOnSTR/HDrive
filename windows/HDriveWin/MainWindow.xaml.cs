@@ -9,7 +9,10 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Threading;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Data.Pdf;
+using Windows.Media.Core;
 using Windows.Storage;
+using Windows.Storage.Streams;
 using Windows.Storage.Pickers;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -851,8 +854,8 @@ public sealed partial class MainWindow : Window
         long totalSize = selectedItems.Where(i => !i.IsDirectory).Sum(i => i.Size);
         PreviewSizeText.Text = FormatByteSize(totalSize);
 
-        if (PreviewTextScroll != null) PreviewTextScroll.Visibility = Visibility.Collapsed;
-        if (PreviewImage != null) PreviewImage.Visibility = Visibility.Collapsed;
+        StopPreviewMediaPlayer();
+        ResetRichPreviewViews();
         if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Visible;
         if (PreviewIconImage != null) PreviewIconImage.Visibility = Visibility.Collapsed;
         if (PreviewIcon != null)
@@ -1607,9 +1610,181 @@ public sealed partial class MainWindow : Window
         SetPreviewPaneVisibility(false, save: true);
     }
 
+    private string? _previewMediaPath;
+    private string? _previewContentPath;
+
+    private static bool IsPlayableMediaExtension(string name)
+    {
+        var ext = Path.GetExtension(name)?.ToLowerInvariant() ?? "";
+        return ext is ".mp4" or ".mov" or ".m4v" or ".wmv" or ".avi" or ".mkv" or ".webm" or ".mp3" or ".m4a" or ".wav" or ".aac" or ".flac";
+    }
+
+    private static bool IsImagePreviewExtension(string name)
+    {
+        var ext = Path.GetExtension(name)?.ToLowerInvariant() ?? "";
+        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp" or ".ico" or ".tiff" or ".tif";
+    }
+
+    private static bool IsTextPreviewExtension(string name)
+    {
+        var ext = Path.GetExtension(name)?.ToLowerInvariant() ?? "";
+        return ext is ".txt" or ".md" or ".json" or ".xml" or ".yaml" or ".yml" or ".csv" or ".log"
+            or ".cs" or ".swift" or ".ts" or ".tsx" or ".js" or ".jsx" or ".py" or ".html" or ".htm"
+            or ".css" or ".sql" or ".ini" or ".conf" or ".sh" or ".bat" or ".ps1" or ".xaml" or ".csproj";
+    }
+
+    private static bool IsPdfPreviewExtension(string name)
+    {
+        return string.Equals(Path.GetExtension(name), ".pdf", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void StopPreviewMediaPlayer()
+    {
+        _previewMediaPath = null;
+        if (PreviewVideoPlayer != null)
+        {
+            PreviewVideoPlayer.MediaPlayer?.Pause();
+            PreviewVideoPlayer.Source = null;
+            PreviewVideoPlayer.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ResetRichPreviewViews()
+    {
+        _previewContentPath = null;
+        if (PreviewTextBorder != null) PreviewTextBorder.Visibility = Visibility.Collapsed;
+        if (PreviewTextScroll != null) PreviewTextScroll.Visibility = Visibility.Collapsed;
+        if (PreviewTextContent != null) PreviewTextContent.Text = "";
+        if (PreviewPdfScroll != null) PreviewPdfScroll.Visibility = Visibility.Collapsed;
+        if (PreviewPdfPages != null) PreviewPdfPages.ItemsSource = null;
+        if (PreviewImage != null)
+        {
+            PreviewImage.Source = null;
+            PreviewImage.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task LoadRichPreviewAsync(FileItem item)
+    {
+        var srv = CloudreveManager.Instance.ActiveServer;
+        if (srv == null) return;
+        var targetPath = item.Path;
+        _previewContentPath = targetPath;
+        try
+        {
+            var client = new WebDAVClient(srv);
+            var localPath = await client.DownloadFileToCacheAsync(item.Path, item.Name, item.ContentType);
+            if (_previewContentPath != targetPath || string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) return;
+
+            if (IsImagePreviewExtension(item.Name))
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_previewContentPath != targetPath || PreviewImage == null) return;
+                    if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
+                    PreviewImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(localPath));
+                    PreviewImage.Visibility = Visibility.Visible;
+                });
+            }
+            else if (IsTextPreviewExtension(item.Name))
+            {
+                var info = new FileInfo(localPath);
+                string text;
+                if (info.Length > 200 * 1024)
+                {
+                    using var reader = new StreamReader(localPath);
+                    var buffer = new char[200 * 1024];
+                    var read = await reader.ReadAsync(buffer, 0, buffer.Length);
+                    text = new string(buffer, 0, read) + "\n\n... (devamı dosya açılarak görüntülenebilir)";
+                }
+                else
+                {
+                    text = await File.ReadAllTextAsync(localPath);
+                }
+
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_previewContentPath != targetPath || PreviewTextContent == null || PreviewTextBorder == null) return;
+                    if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
+                    PreviewTextContent.Text = text;
+                    PreviewTextBorder.Visibility = Visibility.Visible;
+                    if (PreviewTextScroll != null) PreviewTextScroll.Visibility = Visibility.Visible;
+                });
+            }
+            else if (IsPdfPreviewExtension(item.Name))
+            {
+                var storageFile = await StorageFile.GetFileFromPathAsync(localPath);
+                var pdfDoc = await PdfDocument.LoadFromFileAsync(storageFile);
+                var maxPages = Math.Min((int)pdfDoc.PageCount, 25);
+                var streams = new List<InMemoryRandomAccessStream>(maxPages);
+                for (uint i = 0; i < maxPages; i++)
+                {
+                    if (_previewContentPath != targetPath) break;
+                    using var page = pdfDoc.GetPage(i);
+                    var stream = new InMemoryRandomAccessStream();
+                    await page.RenderToStreamAsync(stream);
+                    stream.Seek(0);
+                    streams.Add(stream);
+                }
+                if (_previewContentPath != targetPath) return;
+
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    if (_previewContentPath != targetPath || PreviewPdfPages == null || PreviewPdfScroll == null) return;
+                    var bitmaps = new List<Microsoft.UI.Xaml.Media.Imaging.BitmapImage>(streams.Count);
+                    foreach (var s in streams)
+                    {
+                        var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                        await bmp.SetSourceAsync(s);
+                        bitmaps.Add(bmp);
+                        s.Dispose();
+                    }
+                    if (_previewContentPath != targetPath) return;
+                    if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
+                    PreviewPdfPages.ItemsSource = bitmaps;
+                    PreviewPdfScroll.Visibility = Visibility.Visible;
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"LoadRichPreviewAsync error: {ex.Message}");
+        }
+    }
+
+    private async Task LoadPreviewMediaAsync(FileItem item)
+    {
+        var srv = CloudreveManager.Instance.ActiveServer;
+        if (srv == null || PreviewVideoPlayer == null) return;
+        var targetPath = item.Path;
+        _previewMediaPath = targetPath;
+        try
+        {
+            var client = new WebDAVClient(srv);
+            var localPath = await client.DownloadFileToCacheAsync(item.Path, item.Name, item.ContentType);
+            if (_previewMediaPath != targetPath || string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) return;
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_previewMediaPath != targetPath || PreviewVideoPlayer == null) return;
+                if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Collapsed;
+                PreviewVideoPlayer.Source = MediaSource.CreateFromUri(new Uri(localPath));
+                PreviewVideoPlayer.Visibility = Visibility.Visible;
+                PreviewVideoPlayer.MediaPlayer?.Play();
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"LoadPreviewMediaAsync error: {ex.Message}");
+        }
+    }
+
     private void UpdatePreviewPane(FileItem? item)
     {
         if (PreviewPane == null || PreviewPane.Visibility != Visibility.Visible) return;
+
+        StopPreviewMediaPlayer();
+        ResetRichPreviewViews();
 
         if (item == null)
         {
@@ -1625,8 +1800,6 @@ public sealed partial class MainWindow : Window
         PreviewTypeBadge.Text = item.TypeDescription;
         PreviewSizeText.Text = item.FormattedSize;
 
-        if (PreviewTextScroll != null) PreviewTextScroll.Visibility = Visibility.Collapsed;
-        if (PreviewImage != null) PreviewImage.Visibility = Visibility.Collapsed;
         if (PreviewIconContainer != null) PreviewIconContainer.Visibility = Visibility.Visible;
 
         if (item.IconImage != null)
@@ -1641,6 +1814,15 @@ public sealed partial class MainWindow : Window
             PreviewIcon.Visibility = Visibility.Visible;
             PreviewIcon.Glyph = item.GlyphIcon;
             PreviewIcon.Foreground = item.IconBrush;
+        }
+
+        if (!item.IsDirectory && IsPlayableMediaExtension(item.Name))
+        {
+            _ = LoadPreviewMediaAsync(item);
+        }
+        else if (!item.IsDirectory && (IsImagePreviewExtension(item.Name) || IsTextPreviewExtension(item.Name) || IsPdfPreviewExtension(item.Name)))
+        {
+            _ = LoadRichPreviewAsync(item);
         }
     }
 

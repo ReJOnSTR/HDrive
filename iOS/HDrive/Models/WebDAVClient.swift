@@ -5,6 +5,7 @@
 
 import Foundation
 import UniformTypeIdentifiers
+import Network
 
 public struct RemoteFileItem: Identifiable, Hashable {
     public let id: String
@@ -83,6 +84,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
     case webdav = "WebDAV (Cloudreve / Nextcloud / NAS)"
     case s3 = "Amazon S3 / MinIO / Cloudflare R2"
     case smb = "SMB (Yerel Ağ / NAS Paylaşımı)"
+    case sftp = "SFTP (SSH Dosya Aktarımı)"
+    case ftp = "FTP / FTPS"
     
     public var id: String { rawValue }
     
@@ -93,6 +96,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .webdav: return "cloud.fill"
         case .s3: return "cylinder.split.1x2.fill"
         case .smb: return "network"
+        case .sftp: return "terminal.fill"
+        case .ftp: return "arrow.up.arrow.down.circle.fill"
         }
     }
 
@@ -103,6 +108,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .webdav: return "WebDAV"
         case .s3: return "Amazon S3"
         case .smb: return "SMB Paylaşımı"
+        case .sftp: return "SFTP (SSH)"
+        case .ftp: return "FTP / FTPS"
         }
     }
 
@@ -113,6 +120,8 @@ public enum StorageProtocol: String, Codable, CaseIterable, Identifiable {
         case .webdav: return "Cloudreve, Nextcloud, ownCloud, NAS"
         case .s3: return "AWS S3, Cloudflare R2, MinIO, Wasabi"
         case .smb: return "Windows Paylaşımı, Samba, Yerel NAS"
+        case .sftp: return "SSH Şifreli Dosya Aktarımı"
+        case .ftp: return "Klasik FTP ve SSL/TLS (FTPS)"
         }
     }
 }
@@ -128,13 +137,14 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
     public var bucketName: String = ""
     public var region: String = "us-east-1"
     public var smbShare: String = ""
+    public var sshKeyPath: String = ""
     public var clientId: String = ""
     public var clientSecret: String = ""
     public var refreshToken: String = ""
     public var isConnected: Bool = true
     
     enum CodingKeys: String, CodingKey {
-        case id, name, serverURL, username, password, autoMountOnStart, storageProtocol, bucketName, region, smbShare, clientId, clientSecret, refreshToken, isConnected
+        case id, name, serverURL, username, password, autoMountOnStart, storageProtocol, bucketName, region, smbShare, sshKeyPath, clientId, clientSecret, refreshToken, isConnected
     }
     
     public init(
@@ -146,6 +156,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         bucketName: String = "",
         region: String = "us-east-1",
         smbShare: String = "",
+        sshKeyPath: String = "",
         clientId: String = "",
         clientSecret: String = "",
         refreshToken: String = "",
@@ -159,6 +170,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         self.bucketName = bucketName
         self.region = region
         self.smbShare = smbShare
+        self.sshKeyPath = sshKeyPath
         self.clientId = clientId
         self.clientSecret = clientSecret
         self.refreshToken = refreshToken
@@ -177,6 +189,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         bucketName = try c.decodeIfPresent(String.self, forKey: .bucketName) ?? ""
         region = try c.decodeIfPresent(String.self, forKey: .region) ?? "us-east-1"
         smbShare = try c.decodeIfPresent(String.self, forKey: .smbShare) ?? ""
+        sshKeyPath = try c.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
         clientId = try c.decodeIfPresent(String.self, forKey: .clientId) ?? ""
         clientSecret = try c.decodeIfPresent(String.self, forKey: .clientSecret) ?? ""
         refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
@@ -195,6 +208,7 @@ public struct CloudreveServerConfig: Identifiable, Codable, Hashable {
         try c.encode(bucketName, forKey: .bucketName)
         try c.encode(region, forKey: .region)
         try c.encode(smbShare, forKey: .smbShare)
+        try c.encode(sshKeyPath, forKey: .sshKeyPath)
         try c.encode(clientId, forKey: .clientId)
         try c.encode(clientSecret, forKey: .clientSecret)
         try c.encode(isConnected, forKey: .isConnected)
@@ -453,8 +467,39 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             }
         }
         #else
-        completion(.failure(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SMB bağlama iOS üzerinde desteklenmemektedir."])))
+        completion(.failure(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "iOS üzerinde SMB klasörlerine Apple Dosyalar uygulaması üzerinden erişilebilir."])))
         #endif
+    }
+
+    private func testSmbTcpReachability(completion: @escaping (Bool, String) -> Void) {
+        let raw = config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = raw.contains("://") ? raw : "smb://\(raw)"
+        guard let url = URL(string: normalized), let host = url.host, !host.isEmpty else {
+            completion(false, "Geçersiz SMB sunucu adresi.")
+            return
+        }
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 445)) ?? 445
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        nonisolated(unsafe) var done = false
+        let finish: (Bool, String) -> Void = { ok, msg in
+            guard !done else { return }
+            done = true
+            conn.cancel()
+            DispatchQueue.main.async { completion(ok, msg) }
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                finish(true, "SMB cihazı ağda erişilebilir (\(host):445). Apple Dosyalar uygulamasından 'Sunucuya Bağlan' ile klasörlere erişebilirsiniz.")
+            case .failed(let err):
+                finish(false, "SMB cihazına ulaşılamadı (\(host):445): \(err.localizedDescription)")
+            default: break
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "com.halilsak.hdrive.smbprobe"))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) {
+            finish(false, "SMB bağlantı zaman aşımı (\(host):445)")
+        }
     }
 
     public func getSmbStorageQuota() -> (total: Int64, free: Int64)? {
@@ -522,7 +567,10 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .ftp { MobileFtpClient.testFtp(config: config, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(false, "SFTP iOS sürümünde henüz desteklenmiyor."); return }
         if config.storageProtocol == .smb {
+            #if os(macOS)
             ensureSmbMounted { result in
                 switch result {
                 case .success(let volURL):
@@ -532,6 +580,9 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
                     completion(false, "❌ SMB Bağlantı Hatası: \(err.localizedDescription)")
                 }
             }
+            #else
+            testSmbTcpReachability(completion: completion)
+            #endif
             return
         }
 
@@ -595,6 +646,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .ftp { MobileFtpClient.listFtp(config: config, at: relativePath, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(.failure(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."]))); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -780,6 +833,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
 
+        if config.storageProtocol == .ftp { MobileFtpClient.downloadFtp(config: config, href: href, to: localDestination) { err in if err == nil { progress(1) }; completion(err) }; return }
+        if config.storageProtocol == .sftp { completion(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."])); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -1104,6 +1159,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
     public func uploadFile(localFileURL: URL, toRemotePath: String, completion: @escaping (Error?) -> Void) {
         if config.storageProtocol == .s3 { s3Operation({ try await $0.upload(localFileURL, key: toRemotePath) }, completion: completion); return }
 
+        if config.storageProtocol == .ftp { MobileFtpClient.uploadFtp(config: config, localFile: localFileURL, toRemotePath: toRemotePath, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."])); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -1379,6 +1436,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
+        if config.storageProtocol == .ftp { MobileFtpClient.createFtpFolder(config: config, at: remotePath, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."])); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -1464,6 +1523,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
+        if config.storageProtocol == .ftp { MobileFtpClient.deleteFtp(config: config, at: remotePath, isDirectory: isDirectory, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."])); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -1525,6 +1586,8 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
     public func move(from sourcePath: String, to destinationPath: String, overwrite: Bool = false, completion: @escaping (Error?) -> Void) {
         if config.storageProtocol == .s3 { s3Operation({ try await $0.move(sourcePath, to: destinationPath, overwrite: overwrite) }, completion: completion); return }
 
+        if config.storageProtocol == .ftp { MobileFtpClient.renameFtp(config: config, from: sourcePath, to: destinationPath, completion: completion); return }
+        if config.storageProtocol == .sftp { completion(NSError(domain: "HDrive", code: 501, userInfo: [NSLocalizedDescriptionKey: "SFTP iOS sürümünde henüz desteklenmiyor. Lütfen FTP/FTPS, WebDAV veya S3 kullanın."])); return }
         if config.storageProtocol == .smb {
             ensureSmbMounted { result in
                 switch result {
@@ -1689,6 +1752,7 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         
+        if config.storageProtocol == .ftp || config.storageProtocol == .sftp { completion(.failure(NSError(domain: "HDrive", code: 404, userInfo: [NSLocalizedDescriptionKey: "Bu protokolde kota bilgisi yok"]))); return }
         if config.storageProtocol == .smb {
             if let quota = getSmbStorageQuota() {
                 let used = max(0, quota.total - quota.free)
@@ -2116,6 +2180,368 @@ extension WebDAVClient {
                 move(from: href, to: target, overwrite: false) { error in
                     if let error = error { continuation.resume(throwing: error) } else { continuation.resume() }
                 }
+            }
+        }
+    }
+}
+
+// MARK: - iOS FTP / FTPS İstemcisi (Network.framework)
+public enum MobileFtpClient {
+    private static func parseEndpoint(config: CloudreveServerConfig) -> (host: String, port: UInt16, basePath: String, useTLS: Bool) {
+        let raw = config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        let useTLS = lower.hasPrefix("ftps://")
+        let normalized = raw.contains("://") ? raw : "ftp://\(raw)"
+        let url = URL(string: normalized)
+        let host = url?.host ?? raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let port = UInt16(url?.port ?? (useTLS ? 990 : 21))
+        let base = (url?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return (host, port, base, useTLS)
+    }
+
+    private static func fullRemotePath(basePath: String, relativePath: String) -> String {
+        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if basePath.isEmpty && cleanRel.isEmpty { return "/" }
+        if basePath.isEmpty { return "/\(cleanRel)" }
+        if cleanRel.isEmpty { return "/\(basePath)" }
+        return "/\(basePath)/\(cleanRel)"
+    }
+
+    private final class FtpSession {
+        let host: String
+        let port: UInt16
+        let useTLS: Bool
+        let username: String
+        let password: String
+        private var conn: NWConnection?
+        private let queue = DispatchQueue(label: "com.halilsak.hdrive.ftp")
+        private var buffer = Data()
+
+        init(config: CloudreveServerConfig) {
+            let ep = parseEndpoint(config: config)
+            self.host = ep.host
+            self.port = ep.port
+            self.useTLS = ep.useTLS
+            self.username = config.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "anonymous" : config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.password = config.password.isEmpty && self.username == "anonymous" ? "anonymous@" : config.password
+        }
+
+        func connect() async throws {
+            let params: NWParameters = useTLS ? .tls : .tcp
+            let nwHost = NWEndpoint.Host(host)
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+                throw NSError(domain: "HDriveFTP", code: 400, userInfo: [NSLocalizedDescriptionKey: "Geçersiz FTP portu"])
+            }
+            let c = NWConnection(host: nwHost, port: nwPort, using: params)
+            self.conn = c
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                nonisolated(unsafe) var resumed = false
+                c.stateUpdateHandler = { state in
+                    guard !resumed else { return }
+                    switch state {
+                    case .ready:
+                        resumed = true; cont.resume()
+                    case .failed(let err):
+                        resumed = true; cont.resume(throwing: err)
+                    case .cancelled:
+                        resumed = true; cont.resume(throwing: CancellationError())
+                    default: break
+                    }
+                }
+                c.start(queue: queue)
+            }
+            let welcome = try await readResponse()
+            guard welcome.code < 400 else {
+                throw NSError(domain: "HDriveFTP", code: welcome.code, userInfo: [NSLocalizedDescriptionKey: welcome.text])
+            }
+            let uResp = try await sendCommand("USER \(username)")
+            if uResp.code == 331 || uResp.code == 332 {
+                let pResp = try await sendCommand("PASS \(password)")
+                guard pResp.code < 400 else {
+                    throw NSError(domain: "HDriveFTP", code: pResp.code, userInfo: [NSLocalizedDescriptionKey: "FTP giriş başarısız: \(pResp.text)"])
+                }
+            } else if uResp.code >= 400 {
+                throw NSError(domain: "HDriveFTP", code: uResp.code, userInfo: [NSLocalizedDescriptionKey: uResp.text])
+            }
+            _ = try await sendCommand("TYPE I")
+        }
+
+        func close() {
+            _ = conn?.cancel()
+            conn = nil
+        }
+
+        func sendCommand(_ cmd: String) async throws -> (code: Int, text: String) {
+            guard let conn = conn else { throw URLError(.notConnectedToInternet) }
+            let data = Data((cmd + "\r\n").utf8)
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                conn.send(content: data, completion: .contentProcessed { err in
+                    if let err = err { cont.resume(throwing: err) } else { cont.resume() }
+                })
+            }
+            return try await readResponse()
+        }
+
+        private func readResponse() async throws -> (code: Int, text: String) {
+            var lines: [String] = []
+            while true {
+                let line = try await readLine()
+                lines.append(line)
+                if line.count >= 4 {
+                    let prefix = String(line.prefix(3))
+                    let sep = line[line.index(line.startIndex, offsetBy: 3)]
+                    if let code = Int(prefix), sep == " " {
+                        return (code, lines.joined(separator: "\n"))
+                    }
+                } else if line.count == 3, let code = Int(line) {
+                    return (code, lines.joined(separator: "\n"))
+                }
+            }
+        }
+
+        private func readLine() async throws -> String {
+            while true {
+                if let range = buffer.range(of: Data([0x0A])) {
+                    let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+                    buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                    return String(data: lineData, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) ?? ""
+                }
+                guard let conn = conn else { throw URLError(.cannotParseResponse) }
+                let chunk: Data = try await withCheckedThrowingContinuation { cont in
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, err in
+                        if let err = err { cont.resume(throwing: err) }
+                        else if let data = data, !data.isEmpty { cont.resume(returning: data) }
+                        else if isComplete { cont.resume(throwing: URLError(.networkConnectionLost)) }
+                        else { cont.resume(returning: Data()) }
+                    }
+                }
+                if !chunk.isEmpty { buffer.append(chunk) }
+            }
+        }
+
+        func openPassiveDataConnection() async throws -> NWConnection {
+            let pasv = try await sendCommand("PASV")
+            guard pasv.code == 227,
+                  let openParen = pasv.text.lastIndex(of: "("),
+                  let closeParen = pasv.text.lastIndex(of: ")"),
+                  openParen < closeParen else {
+                throw NSError(domain: "HDriveFTP", code: pasv.code, userInfo: [NSLocalizedDescriptionKey: "PASV açılamadı: \(pasv.text)"])
+            }
+            let nums = pasv.text[pasv.text.index(after: openParen)..<closeParen]
+                .split(separator: ",")
+                .compactMap { UInt16($0.trimmingCharacters(in: .whitespaces)) }
+            guard nums.count == 6 else { throw URLError(.cannotParseResponse) }
+            let dataPort = nums[4] * 256 + nums[5]
+            let params: NWParameters = useTLS ? .tls : .tcp
+            guard let nwPort = NWEndpoint.Port(rawValue: dataPort) else { throw URLError(.badURL) }
+            let dataConn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                nonisolated(unsafe) var resumed = false
+                dataConn.stateUpdateHandler = { state in
+                    guard !resumed else { return }
+                    switch state {
+                    case .ready: resumed = true; cont.resume()
+                    case .failed(let err): resumed = true; cont.resume(throwing: err)
+                    default: break
+                    }
+                }
+                dataConn.start(queue: queue)
+            }
+            return dataConn
+        }
+
+        func receiveAll(from dataConn: NWConnection) async throws -> Data {
+            var out = Data()
+            while true {
+                let (chunk, done): (Data, Bool) = try await withCheckedThrowingContinuation { cont in
+                    dataConn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, err in
+                        if let err = err { cont.resume(throwing: err) }
+                        else { cont.resume(returning: (data ?? Data(), isComplete)) }
+                    }
+                }
+                if !chunk.isEmpty { out.append(chunk) }
+                if done { break }
+            }
+            dataConn.cancel()
+            return out
+        }
+    }
+
+    public static func testFtp(config: CloudreveServerConfig, completion: @escaping (Bool, String) -> Void) {
+        Task {
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let pwd = try await s.sendCommand("PWD")
+                s.close()
+                await MainActor.run { completion(true, "FTP bağlantısı başarılı! (\(pwd.text))") }
+            } catch {
+                s.close()
+                await MainActor.run { completion(false, "FTP bağlantı hatası: \(error.localizedDescription)") }
+            }
+        }
+    }
+
+    public static func listFtp(config: CloudreveServerConfig, at relativePath: String, completion: @escaping (Result<[RemoteFileItem], Error>) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let remoteDir = fullRemotePath(basePath: ep.basePath, relativePath: relativePath)
+            let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let dataConn = try await s.openPassiveDataConnection()
+                let listResp = try await s.sendCommand("LIST \(remoteDir)")
+                guard listResp.code < 400 else {
+                    dataConn.cancel()
+                    throw NSError(domain: "HDriveFTP", code: listResp.code, userInfo: [NSLocalizedDescriptionKey: listResp.text])
+                }
+                let rawData = try await s.receiveAll(from: dataConn)
+                _ = try? await s.sendCommand("QUIT")
+                s.close()
+                let text = String(data: rawData, encoding: .utf8) ?? ""
+                let items = parseListing(text, relativeParent: cleanRel)
+                await MainActor.run { completion(.success(items)) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(.failure(error)) }
+            }
+        }
+    }
+
+    private static func parseListing(_ output: String, relativeParent: String) -> [RemoteFileItem] {
+        var items: [RemoteFileItem] = []
+        let lines = output.components(separatedBy: .newlines)
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if line.isEmpty { continue }
+            let parts = line.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            if parts.count >= 9 && (parts[0].hasPrefix("d") || parts[0].hasPrefix("-") || parts[0].hasPrefix("l")) {
+                var name = String(parts[8])
+                if name == "." || name == ".." { continue }
+                if parts[0].hasPrefix("l"), let arrow = name.range(of: " -> ") {
+                    name = String(name[..<arrow.lowerBound])
+                }
+                let isDir = parts[0].hasPrefix("d")
+                let size = Int64(parts[4]) ?? 0
+                let href = relativeParent.isEmpty ? name : "\(relativeParent)/\(name)"
+                items.append(RemoteFileItem(id: href, name: name, href: href, isDirectory: isDir, size: isDir ? 0 : size, modificationDate: nil, contentType: nil))
+            }
+        }
+        return items
+    }
+
+    public static func downloadFtp(config: CloudreveServerConfig, href: String, to localDestination: URL, completion: @escaping (Error?) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let remotePath = fullRemotePath(basePath: ep.basePath, relativePath: href)
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let dataConn = try await s.openPassiveDataConnection()
+                let resp = try await s.sendCommand("RETR \(remotePath)")
+                guard resp.code < 400 else {
+                    dataConn.cancel()
+                    throw NSError(domain: "HDriveFTP", code: resp.code, userInfo: [NSLocalizedDescriptionKey: resp.text])
+                }
+                let data = try await s.receiveAll(from: dataConn)
+                try FileManager.default.createDirectory(at: localDestination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: localDestination)
+                s.close()
+                await MainActor.run { completion(nil) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(error) }
+            }
+        }
+    }
+
+    public static func uploadFtp(config: CloudreveServerConfig, localFile: URL, toRemotePath: String, completion: @escaping (Error?) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let remotePath = fullRemotePath(basePath: ep.basePath, relativePath: toRemotePath)
+            let s = FtpSession(config: config)
+            do {
+                let data = try Data(contentsOf: localFile)
+                try await s.connect()
+                let dataConn = try await s.openPassiveDataConnection()
+                let resp = try await s.sendCommand("STOR \(remotePath)")
+                guard resp.code < 400 else {
+                    dataConn.cancel()
+                    throw NSError(domain: "HDriveFTP", code: resp.code, userInfo: [NSLocalizedDescriptionKey: resp.text])
+                }
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    dataConn.send(content: data, isComplete: true, completion: .contentProcessed { err in
+                        dataConn.cancel()
+                        if let err = err { cont.resume(throwing: err) } else { cont.resume() }
+                    })
+                }
+                s.close()
+                await MainActor.run { completion(nil) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(error) }
+            }
+        }
+    }
+
+    public static func createFtpFolder(config: CloudreveServerConfig, at remotePath: String, completion: @escaping (Error?) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let full = fullRemotePath(basePath: ep.basePath, relativePath: remotePath)
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let resp = try await s.sendCommand("MKD \(full)")
+                s.close()
+                guard resp.code < 400 else {
+                    throw NSError(domain: "HDriveFTP", code: resp.code, userInfo: [NSLocalizedDescriptionKey: resp.text])
+                }
+                await MainActor.run { completion(nil) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(error) }
+            }
+        }
+    }
+
+    public static func deleteFtp(config: CloudreveServerConfig, at remotePath: String, isDirectory: Bool, completion: @escaping (Error?) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let full = fullRemotePath(basePath: ep.basePath, relativePath: remotePath)
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let resp = try await s.sendCommand("\(isDirectory ? "RMD" : "DELE") \(full)")
+                s.close()
+                guard resp.code < 400 else {
+                    throw NSError(domain: "HDriveFTP", code: resp.code, userInfo: [NSLocalizedDescriptionKey: resp.text])
+                }
+                await MainActor.run { completion(nil) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(error) }
+            }
+        }
+    }
+
+    public static func renameFtp(config: CloudreveServerConfig, from sourcePath: String, to destinationPath: String, completion: @escaping (Error?) -> Void) {
+        Task {
+            let ep = parseEndpoint(config: config)
+            let src = fullRemotePath(basePath: ep.basePath, relativePath: sourcePath)
+            let dst = fullRemotePath(basePath: ep.basePath, relativePath: destinationPath)
+            let s = FtpSession(config: config)
+            do {
+                try await s.connect()
+                let r1 = try await s.sendCommand("RNFR \(src)")
+                guard r1.code < 400 else { throw NSError(domain: "HDriveFTP", code: r1.code, userInfo: [NSLocalizedDescriptionKey: r1.text]) }
+                let r2 = try await s.sendCommand("RNTO \(dst)")
+                s.close()
+                guard r2.code < 400 else { throw NSError(domain: "HDriveFTP", code: r2.code, userInfo: [NSLocalizedDescriptionKey: r2.text]) }
+                await MainActor.run { completion(nil) }
+            } catch {
+                s.close()
+                await MainActor.run { completion(error) }
             }
         }
     }
