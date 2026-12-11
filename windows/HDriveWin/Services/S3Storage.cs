@@ -65,7 +65,7 @@ public partial class WebDAVClient
 
     internal Uri S3ObjectUri(string key) => new(S3BucketUri().AbsoluteUri + string.Join("/", key.TrimStart('/').Split('/').Select(Uri.EscapeDataString)));
 
-    private async Task<List<FileItem>> ListS3DirectoryAsync(string path)
+    private async Task<List<FileItem>> ListS3DirectoryAsync(string path, bool useDelimiter = true)
     {
         var prefix = path.Trim('/');
         if (prefix.Length > 0) prefix += "/";
@@ -74,7 +74,8 @@ public partial class WebDAVClient
         var seen = new HashSet<string>(StringComparer.Ordinal);
         do
         {
-            var url = S3BucketUri().AbsoluteUri + "?list-type=2&delimiter=%2F&prefix=" + Uri.EscapeDataString(prefix);
+            var delimiterPart = useDelimiter ? "&delimiter=%2F" : "";
+            var url = S3BucketUri().AbsoluteUri + "?list-type=2" + delimiterPart + "&prefix=" + Uri.EscapeDataString(prefix);
             if (token != null) url += "&continuation-token=" + Uri.EscapeDataString(token);
             using var response = await SendAuthorizedAsync(() => new HttpRequestMessage(HttpMethod.Get, url));
             response.EnsureSuccessStatusCode();

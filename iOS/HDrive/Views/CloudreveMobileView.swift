@@ -87,6 +87,11 @@ public struct CloudreveMobileView: View {
     @State private var folderSortPreferences: [String: FolderSortPreference] = FolderSortPreference.loadAll()
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
+    @State private var globalSearchResults: [RemoteFileItem] = []
+    @State private var isSearchingGlobal: Bool = false
+    @State private var globalSearchTask: Task<Void, Never>? = nil
+    @State private var searchRestoreStack: [(depth: Int, query: String, results: [RemoteFileItem])] = []
+    @State private var suppressNextSearchTrigger: Bool = false
     @StateObject private var thumbCache = MobileThumbnailCache.shared
     
     @State private var selectedPhotos: [PhotosPickerItem] = []
@@ -178,6 +183,10 @@ public struct CloudreveMobileView: View {
                         onCancel: {
                             searchText = ""
                             isSearchVisible = false
+                            globalSearchTask?.cancel()
+                            globalSearchResults = []
+                            searchRestoreStack.removeAll()
+                            isSearchingGlobal = false
                         }
                     )
                     .frame(height: 52)
@@ -206,6 +215,13 @@ public struct CloudreveMobileView: View {
             }
             .onChange(of: selectedPhotos) { items in
                 uploadSelectedPhotos(items)
+            }
+            .onChange(of: searchText) { newValue in
+                if suppressNextSearchTrigger {
+                    suppressNextSearchTrigger = false
+                    return
+                }
+                scheduleGlobalSearch(for: newValue)
             }
             .alert("İşlem tamamlanamadı", isPresented: Binding(get: { operationError != nil }, set: { if !$0 { operationError = nil } })) {
                 Button(L10n.text("Tamam")) { operationError = nil }
@@ -282,55 +298,15 @@ public struct CloudreveMobileView: View {
             }
             .fullScreenCover(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil; isScannedPreview = false } })) {
                 if let url = previewURL {
-                    NavigationStack {
-                        Group {
-                            if MobileVideoPlayerView.isPlayableMedia(url) {
-                                MobileVideoPlayerView(url: url)
-                            } else if url.pathExtension.lowercased() == "pdf" {
-                                PDFViewer(url: url)
-                            } else {
-                                MobileQuickLookView(url: url)
-                            }
+                    MobileFilePreviewCoverView(
+                        url: url,
+                        isScannedPreview: isScannedPreview,
+                        onSaveScanned: manager.activeServer != nil ? { uploadScannedPDFToCloud(url) } : nil,
+                        onClose: {
+                            previewURL = nil
+                            isScannedPreview = false
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                        .ignoresSafeArea(edges: .bottom)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(.visible, for: .navigationBar)
-                        .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button(action: { previewURL = nil; isScannedPreview = false }) {
-                                    Image(systemName: "xmark")
-                                }
-                                .accessibilityLabel(L10n.text("Kapat"))
-                            }
-                            ToolbarItem(placement: .principal) {
-                                Text(url.lastPathComponent)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            ToolbarItemGroup(placement: .topBarTrailing) {
-                                ShareLink(item: url)
-                                if isScannedPreview {
-                                    Button {
-                                        if manager.activeServer != nil {
-                                            uploadScannedPDFToCloud(url)
-                                        }
-                                        previewURL = nil
-                                        isScannedPreview = false
-                                    } label: {
-                                        Image(systemName: "checkmark")
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.indigo)
-                                    .accessibilityLabel("Kaydet")
-                                }
-                            }
-                        }
-                    }
-                    .tint(.primary)
+                    )
                 }
             }
             .overlay {
@@ -1033,9 +1009,26 @@ public struct CloudreveMobileView: View {
     private var sortedRemoteFiles: [RemoteFileItem] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let normQuery = turkishSearchNormalized(trimmed)
-        let base = normQuery.isEmpty
-            ? remoteFiles
-            : remoteFiles.filter { turkishSearchNormalized($0.name).contains(normQuery) }
+        let base: [RemoteFileItem]
+        if normQuery.isEmpty {
+            base = remoteFiles
+        } else {
+            var seen = Set<String>()
+            var merged: [RemoteFileItem] = []
+            for item in remoteFiles where turkishSearchNormalized(item.name).contains(normQuery) {
+                let serverKey = fileAccountMap[item.id]?.id.uuidString ?? manager.activeServer?.id.uuidString ?? ""
+                if seen.insert("\(serverKey)::\(item.id)").inserted {
+                    merged.append(item)
+                }
+            }
+            for item in globalSearchResults {
+                let serverKey = fileAccountMap[item.id]?.id.uuidString ?? manager.activeServer?.id.uuidString ?? ""
+                if seen.insert("\(serverKey)::\(item.id)").inserted {
+                    merged.append(item)
+                }
+            }
+            base = merged
+        }
         return base.sorted(by: { (item1: RemoteFileItem, item2: RemoteFileItem) -> Bool in
             if foldersFirst {
                 if item1.isDirectory && !item2.isDirectory { return true }
@@ -1118,7 +1111,7 @@ public struct CloudreveMobileView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
-            } else if remoteFiles.isEmpty {
+            } else if remoteFiles.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 VStack(spacing: 16) {
                     Spacer()
                     ZStack {
@@ -1161,6 +1154,15 @@ public struct CloudreveMobileView: View {
                 .padding()
             } else {
                 List {
+                    if isSearchingGlobal {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("Tüm klasörlerde aranıyor...")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .listRowSeparator(.hidden)
+                    }
                     ForEach(sortedRemoteFiles) { file in
                         HStack(spacing: 14) {
                             if selecting {
@@ -1192,7 +1194,7 @@ public struct CloudreveMobileView: View {
                                 Text(file.name)
                                     .font(.body.weight(.medium))
                                     .lineLimit(1)
-                                if (showAllClouds || showFavoritesOnly) && currentPath.isEmpty,
+                                if ((showAllClouds || showFavoritesOnly) && currentPath.isEmpty) || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                    let account = fileAccountMap[file.id] {
                                     Text(file.isDirectory ? account.name : "\(file.formattedSize) · \(account.name)")
                                         .font(.caption)
@@ -1319,6 +1321,7 @@ public struct CloudreveMobileView: View {
                         }
                     }
                 }
+                .scrollDismissesKeyboard(.immediately)
                 .listStyle(.plain)
                 .refreshable {
                     refreshFiles()
@@ -1414,10 +1417,21 @@ public struct CloudreveMobileView: View {
         if selecting {
             if selectedIDs.contains(file.id) { selectedIDs.remove(file.id) } else { selectedIDs.insert(file.id) }
         } else {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             if let itemServer = fileAccountMap[file.id], manager.activeServer?.id != itemServer.id {
                 manager.setActiveServer(itemServer)
             }
             if file.isDirectory {
+                let activeQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isSearchVisible || !activeQuery.isEmpty {
+                    searchRestoreStack.append((depth: pathHistory.count, query: searchText, results: globalSearchResults))
+                    globalSearchTask?.cancel()
+                    isSearchingGlobal = false
+                    suppressNextSearchTrigger = true
+                    searchText = ""
+                    isSearchVisible = false
+                    globalSearchResults = []
+                }
                 navDirection = .trailing
                 withAnimation(.easeInOut(duration: 0.26)) {
                     if showFavoritesOnly && currentPath.isEmpty {
@@ -1445,6 +1459,168 @@ public struct CloudreveMobileView: View {
                 }
             } else {
                 openRemotePreview(file)
+            }
+        }
+    }
+
+    private nonisolated func listFilesAsync(client: WebDAVClient, path: String) async throws -> [RemoteFileItem] {
+        try await withCheckedThrowingContinuation { continuation in
+            client.listFiles(at: path) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private func scheduleGlobalSearch(for query: String) {
+        globalSearchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            globalSearchResults = []
+            isSearchingGlobal = false
+            return
+        }
+
+        let normQuery = turkishSearchNormalized(trimmed)
+        let connected = manager.servers.filter { $0.isConnected }
+        var roots: [(CloudreveServerConfig, String)] = []
+        if (showAllClouds || showFavoritesOnly) && currentPath.isEmpty && connected.count > 1 {
+            roots = connected.map { ($0, "") }
+        } else if let server = manager.activeServer {
+            roots = [(server, currentPath)]
+        }
+        guard !roots.isEmpty else { return }
+
+        let cache = MobileFolderSearchCache.shared
+        let cacheTTL: TimeInterval = 120
+        let maxResults = 250
+
+        isSearchingGlobal = true
+        globalSearchTask = Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+
+            var matched: [RemoteFileItem] = []
+            var seen = Set<String>()
+            var accountUpdates: [String: CloudreveServerConfig] = [:]
+            var bfsRoots: [(CloudreveServerConfig, String)] = []
+
+            func normalizeLocal(_ value: String) -> String {
+                value.lowercased(with: Locale(identifier: "tr_TR"))
+                    .replacingOccurrences(of: "ı", with: "i")
+                    .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
+            }
+
+            func collectMatches(_ items: [RemoteFileItem], server: CloudreveServerConfig) {
+                for item in items {
+                    guard matched.count < maxResults else { break }
+                    guard normalizeLocal(item.name).contains(normQuery) else { continue }
+                    let key = "\(server.id.uuidString)::\(item.id)"
+                    if seen.insert(key).inserted {
+                        matched.append(item)
+                        accountUpdates[item.id] = server
+                    }
+                }
+            }
+
+            // 1. Önce sağlayıcıların yerleşik arama API'lerini (Google Drive, OneDrive, S3) paralel çalıştır
+            await withTaskGroup(of: (CloudreveServerConfig, String, [RemoteFileItem]?).self) { group in
+                for (server, path) in roots {
+                    group.addTask {
+                        let client = WebDAVClient(config: server)
+                        let items = try? await client.searchAllFiles(query: trimmed, at: path)
+                        return (server, path, items)
+                    }
+                }
+                for await (server, path, items) in group {
+                    if Task.isCancelled { return }
+                    if let items {
+                        collectMatches(items, server: server)
+                    } else {
+                        bfsRoots.append((server, path))
+                    }
+                }
+            }
+
+            if !matched.isEmpty && !Task.isCancelled {
+                let snapshot = matched
+                let mapSnapshot = accountUpdates
+                await MainActor.run {
+                    for (k, v) in mapSnapshot { self.fileAccountMap[k] = v }
+                    self.globalSearchResults = snapshot
+                }
+            }
+
+            // 2. WebDAV / SMB / FTP veya alt klasör için paralel BFS + bellek içi klasör önbelleği
+            if !bfsRoots.isEmpty && !Task.isCancelled && matched.count < maxResults {
+                var queue = bfsRoots
+                var index = 0
+                var visited = Set<String>()
+                let maxFolders = 200
+                let maxConcurrency = 8
+                var lastPublish = Date()
+                var lastPublishedCount = matched.count
+
+                while index < queue.count && visited.count < maxFolders && matched.count < maxResults {
+                    if Task.isCancelled { return }
+                    var batch: [(CloudreveServerConfig, String, String)] = []
+                    while batch.count < maxConcurrency && index < queue.count && visited.count < maxFolders {
+                        let (server, path) = queue[index]
+                        index += 1
+                        let key = "\(server.id.uuidString)::\(path)"
+                        if visited.insert(key).inserted {
+                            batch.append((server, path, key))
+                        }
+                    }
+                    if batch.isEmpty { break }
+
+                    await withTaskGroup(of: (CloudreveServerConfig, String, [RemoteFileItem]?, Bool).self) { group in
+                        for (server, path, key) in batch {
+                            if let cached = cache.get(key, ttl: cacheTTL) {
+                                group.addTask { (server, key, cached, true) }
+                            } else {
+                                group.addTask {
+                                    let client = WebDAVClient(config: server)
+                                    let items = try? await self.listFilesAsync(client: client, path: path)
+                                    return (server, key, items, false)
+                                }
+                            }
+                        }
+
+                        for await (server, key, entries, fromCache) in group {
+                            if Task.isCancelled { return }
+                            guard let entries else { continue }
+                            if !fromCache {
+                                cache.set(key, items: entries)
+                            }
+                            collectMatches(entries, server: server)
+                            for item in entries where item.isDirectory && visited.count + queue.count - index < maxFolders * 2 {
+                                queue.append((server, item.href))
+                            }
+                        }
+                    }
+
+                    let now = Date()
+                    if matched.count > lastPublishedCount && now.timeIntervalSince(lastPublish) >= 0.35 {
+                        lastPublish = now
+                        lastPublishedCount = matched.count
+                        let snapshot = matched
+                        let mapSnapshot = accountUpdates
+                        await MainActor.run {
+                            guard !Task.isCancelled else { return }
+                            for (k, v) in mapSnapshot { self.fileAccountMap[k] = v }
+                            self.globalSearchResults = snapshot
+                        }
+                    }
+                }
+            }
+
+            let finalSnapshot = matched
+            let finalMap = accountUpdates
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                for (k, v) in finalMap { self.fileAccountMap[k] = v }
+                self.globalSearchResults = finalSnapshot
+                self.isSearchingGlobal = false
             }
         }
     }
@@ -1738,6 +1914,14 @@ public struct CloudreveMobileView: View {
             } else if currentPath.isEmpty && wasAllCloudsBeforeFolder {
                 showAllClouds = true
                 wasAllCloudsBeforeFolder = false
+            }
+            if let saved = searchRestoreStack.last, saved.depth == pathHistory.count {
+                searchRestoreStack.removeLast()
+                suppressNextSearchTrigger = true
+                searchText = saved.query
+                globalSearchResults = saved.results
+                isSearchVisible = true
+                isSearchingGlobal = false
             }
         }
         refreshFiles()
@@ -2536,7 +2720,82 @@ private final class MobileOAuthHelper {
     }
 }
 
-// MARK: - iOS Wi-Fi Yerel Ağ Cihaz Keşfi (SMB & WebDAV Bonjour)
+final class MobileFolderSearchCache: @unchecked Sendable {
+    static let shared = MobileFolderSearchCache()
+    private let lock = NSLock()
+    private var entries: [String: (date: Date, items: [RemoteFileItem])] = [:]
+
+    func get(_ key: String, ttl: TimeInterval) -> [RemoteFileItem]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key], Date().timeIntervalSince(entry.date) < ttl else { return nil }
+        return entry.items
+    }
+
+    func set(_ key: String, items: [RemoteFileItem]) {
+        lock.lock()
+        entries[key] = (Date(), items)
+        lock.unlock()
+    }
+}
+
+struct MobileFilePreviewCoverView: View {
+    let url: URL
+    let isScannedPreview: Bool
+    var onSaveScanned: (() -> Void)? = nil
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if MobileVideoPlayerView.isPlayableMedia(url) {
+                    MobileVideoPlayerView(url: url)
+                } else if url.pathExtension.lowercased() == "pdf" {
+                    PDFViewer(url: url)
+                } else {
+                    MobileQuickLookView(url: url)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+            .ignoresSafeArea(edges: .bottom)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(L10n.text("Kapat"))
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(url.lastPathComponent)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    ShareLink(item: url)
+                    if isScannedPreview, let onSaveScanned {
+                        Button {
+                            onSaveScanned()
+                            onClose()
+                        } label: {
+                            Image(systemName: "checkmark")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.indigo)
+                        .accessibilityLabel("Kaydet")
+                    }
+                }
+            }
+        }
+        .tint(.primary)
+    }
+}
+
+// MARK: - iOS Wi-Fi Yerel Ağ Cihaz Keşfi (Bonjour + WS-Discovery + SMB Subnet)
 @MainActor
 final class MobileBonjourBrowser: NSObject, ObservableObject, NetServiceDelegate {
     struct DiscoveredDevice: Identifiable, Hashable {
@@ -2552,15 +2811,46 @@ final class MobileBonjourBrowser: NSObject, ObservableObject, NetServiceDelegate
     private var smbBrowser: NWBrowser?
     private var webdavBrowser: NWBrowser?
     private var resolvingServices: [NetService] = []
+    private var activeProbesRemaining = 0
+    private let tokenLock = NSLock()
+    private nonisolated(unsafe) var _activeScanToken = UUID()
+
+    private nonisolated var currentScanToken: UUID {
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        return _activeScanToken
+    }
+
+    private nonisolated func rotateScanToken() -> UUID {
+        let next = UUID()
+        tokenLock.lock()
+        _activeScanToken = next
+        tokenLock.unlock()
+        return next
+    }
 
     func start() {
         stop()
+        let token = rotateScanToken()
+        devices.removeAll()
         isSearching = true
-        startBrowser(type: "_smb._tcp", isSMB: true)
-        startBrowser(type: "_webdav._tcp", isSMB: false)
+        startBrowser(type: "_smb._tcp", isSMB: true, token: token)
+        startBrowser(type: "_webdav._tcp", isSMB: false, token: token)
+
+        activeProbesRemaining = 2
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.runWSDiscoveryProbe(token: token)
+            self?.finishProbe(token: token)
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.runSmbSubnetScan(token: token)
+            self?.finishProbe(token: token)
+        }
     }
 
     func stop() {
+        _ = rotateScanToken()
+        activeProbesRemaining = 0
         smbBrowser?.cancel(); smbBrowser = nil
         webdavBrowser?.cancel(); webdavBrowser = nil
         resolvingServices.forEach { $0.stop() }
@@ -2568,13 +2858,39 @@ final class MobileBonjourBrowser: NSObject, ObservableObject, NetServiceDelegate
         isSearching = false
     }
 
-    private func startBrowser(type: String, isSMB: Bool) {
+    private nonisolated func finishProbe(token: UUID) {
+        Task { @MainActor [weak self] in
+            guard let self = self, self.currentScanToken == token else { return }
+            self.activeProbesRemaining = max(0, self.activeProbesRemaining - 1)
+            if self.activeProbesRemaining == 0 {
+                self.isSearching = false
+            }
+        }
+    }
+
+    private nonisolated func appendDiscoveredDevice(_ device: DiscoveredDevice, hostKey: String, token: UUID) {
+        Task { @MainActor [weak self] in
+            guard let self = self, self.currentScanToken == token else { return }
+            if let idx = self.devices.firstIndex(where: {
+                $0.id == device.id || ($0.isSMB == device.isSMB && $0.urlString.caseInsensitiveCompare(device.urlString) == .orderedSame)
+            }) {
+                // Ham IP yerine açıklayıcı NetBIOS / Bonjour adını tercih et
+                if self.devices[idx].name == hostKey && device.name != hostKey {
+                    self.devices[idx] = device
+                }
+                return
+            }
+            self.devices.append(device)
+        }
+    }
+
+    private func startBrowser(type: String, isSMB: Bool, token: UUID) {
         let params = NWParameters()
         params.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjour(type: type, domain: "local."), using: params)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self = self, self.currentScanToken == token else { return }
                 for result in results {
                     if case .service(let name, let svcType, let domain, _) = result.endpoint {
                         let service = NetService(domain: domain, type: svcType, name: name)
@@ -2590,6 +2906,7 @@ final class MobileBonjourBrowser: NSObject, ObservableObject, NetServiceDelegate
     }
 
     nonisolated func netServiceDidResolveAddress(_ sender: NetService) {
+        let token = currentScanToken
         let name = sender.name
         let isSMB = sender.type.contains("_smb._tcp")
         let port = sender.port
@@ -2610,12 +2927,236 @@ final class MobileBonjourBrowser: NSObject, ObservableObject, NetServiceDelegate
         let host = ip ?? sender.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) ?? name
         let urlStr = isSMB ? "smb://\(host)" : "http://\(host):\(port > 0 ? port : 8080)"
         let id = "\(isSMB ? "smb" : "webdav"):\(name)"
-        Task { @MainActor in
-            let dev = DiscoveredDevice(id: id, name: name, urlString: urlStr, isSMB: isSMB)
-            if !self.devices.contains(where: { $0.id == id }) {
-                self.devices.append(dev)
+        let dev = DiscoveredDevice(id: id, name: name, urlString: urlStr, isSMB: isSMB)
+        appendDiscoveredDevice(dev, hostKey: host, token: token)
+    }
+
+    // MARK: - WS-Discovery (UDP 3702) - Windows 10/11 PC'ler için
+    private nonisolated func runWSDiscoveryProbe(token: UUID) {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var tv = timeval(tv_sec: 0, tv_usec: 350_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var dest = sockaddr_in()
+        dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dest.sin_family = sa_family_t(AF_INET)
+        dest.sin_port = in_port_t(3702).bigEndian
+        inet_pton(AF_INET, "239.255.255.250", &dest.sin_addr)
+
+        let msgId = UUID().uuidString.lowercased()
+        let probeXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof">
+          <soap:Header>
+            <wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>
+            <wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>
+            <wsa:MessageID>urn:uuid:\(msgId)</wsa:MessageID>
+          </soap:Header>
+          <soap:Body>
+            <wsd:Probe><wsd:Types>wsdp:Device</wsd:Types></wsd:Probe>
+          </soap:Body>
+        </soap:Envelope>
+        """
+        guard let payload = probeXML.data(using: .utf8) else { return }
+        _ = payload.withUnsafeBytes { buf in
+            withUnsafePointer(to: &dest) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    sendto(fd, buf.baseAddress, buf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
             }
         }
+
+        let deadline = Date().addingTimeInterval(2.5)
+        var recvBuf = [UInt8](repeating: 0, count: 8192)
+        while Date() < deadline && currentScanToken == token {
+            var src = sockaddr_in()
+            var srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let count = withUnsafeMutablePointer(to: &src) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    recvfrom(fd, &recvBuf, recvBuf.count, 0, sa, &srcLen)
+                }
+            }
+            if count <= 0 { continue }
+            var ipChars = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var addr = src.sin_addr
+            inet_ntop(AF_INET, &addr, &ipChars, socklen_t(INET_ADDRSTRLEN))
+            let ip = String(cString: ipChars)
+            guard !ip.isEmpty, ip != "127.0.0.1" else { continue }
+            guard isTcpPortOpen(ip: ip, port: 445, timeoutMs: 300) else { continue }
+            let name = resolveNetBIOSName(ip: ip) ?? reverseDnsName(ip: ip) ?? ip
+            let dev = DiscoveredDevice(id: "smb:\(ip)", name: name, urlString: "smb://\(ip)", isSMB: true)
+            appendDiscoveredDevice(dev, hostKey: ip, token: token)
+        }
+    }
+
+    // MARK: - Yerel Wi-Fi /24 Alt Ağ TCP 445 + NetBIOS NBSTAT (UDP 137) Taraması
+    private nonisolated func runSmbSubnetScan(token: UUID) {
+        let localIPs = wifiIPv4Addresses()
+        guard let primary = localIPs.first else { return }
+        let parts = primary.split(separator: ".")
+        guard parts.count == 4 else { return }
+        let prefix = "\(parts[0]).\(parts[1]).\(parts[2])."
+        let localSet = Set(localIPs)
+
+        let group = DispatchGroup()
+        let limit = DispatchSemaphore(value: 32)
+
+        for host in 1...254 {
+            if currentScanToken != token { break }
+            let ip = "\(prefix)\(host)"
+            if localSet.contains(ip) { continue }
+            limit.wait()
+            group.enter()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                defer {
+                    limit.signal()
+                    group.leave()
+                }
+                guard let self = self, self.currentScanToken == token else { return }
+                if self.isTcpPortOpen(ip: ip, port: 445, timeoutMs: 280) {
+                    let name = self.resolveNetBIOSName(ip: ip) ?? self.reverseDnsName(ip: ip) ?? ip
+                    let dev = DiscoveredDevice(id: "smb:\(ip)", name: name, urlString: "smb://\(ip)", isSMB: true)
+                    self.appendDiscoveredDevice(dev, hostKey: ip, token: token)
+                }
+            }
+        }
+        group.wait()
+    }
+
+    private nonisolated func wifiIPv4Addresses() -> [String] {
+        var prioritized: [String] = []
+        var fallback: [String] = []
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            let ifName = String(cString: current.pointee.ifa_name)
+            // Hücresel (pdp_ip*) ve VPN tünelleri (utun*) yerine yerel ağ arayüzlerini (en0/en*) tara
+            if isUp && !isLoopback && ifName.hasPrefix("en"),
+               let sa = current.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let ip = String(cString: host)
+                    if !ip.hasPrefix("169.254.") && ip != "127.0.0.1" {
+                        if ifName == "en0" {
+                            prioritized.append(ip)
+                        } else {
+                            fallback.append(ip)
+                        }
+                    }
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return prioritized + fallback
+    }
+
+    private nonisolated func isTcpPortOpen(ip: String, port: UInt16, timeoutMs: Int32) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return false }
+
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if res == 0 { return true }
+        if errno != EINPROGRESS { return false }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let ready = poll(&pfd, 1, timeoutMs)
+        guard ready > 0 else { return false }
+        var sockErr: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &sockErr, &errLen)
+        return sockErr == 0
+    }
+
+    private nonisolated func resolveNetBIOSName(ip: String) -> String? {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var tv = timeval(tv_sec: 0, tv_usec: 250_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var dest = sockaddr_in()
+        dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dest.sin_family = sa_family_t(AF_INET)
+        dest.sin_port = UInt16(137).bigEndian
+        guard inet_pton(AF_INET, ip, &dest.sin_addr) == 1 else { return nil }
+
+        // Wildcard '*' için NetBIOS Node Status (NBSTAT) isteği
+        var packet: [UInt8] = [
+            0xAB, 0xCD, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x20, 0x43, 0x4B
+        ]
+        packet.append(contentsOf: Array(repeating: 0x41, count: 30))
+        packet.append(contentsOf: [0x00, 0x00, 0x21, 0x00, 0x01])
+
+        _ = packet.withUnsafeBytes { buf in
+            withUnsafePointer(to: &dest) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    sendto(fd, buf.baseAddress, buf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+
+        var recvBuf = [UInt8](repeating: 0, count: 1024)
+        let count = recv(fd, &recvBuf, recvBuf.count, 0)
+        guard count > 57 else { return nil }
+        let nameCount = Int(recvBuf[56])
+        var offset = 57
+        for _ in 0..<nameCount {
+            guard offset + 18 <= count else { break }
+            let rawBytes = Array(recvBuf[offset..<(offset + 15)])
+            let suffix = recvBuf[offset + 15]
+            let flags = (UInt16(recvBuf[offset + 16]) << 8) | UInt16(recvBuf[offset + 17])
+            let isGroup = (flags & 0x8000) != 0
+            if !isGroup && (suffix == 0x20 || suffix == 0x00),
+               let name = String(bytes: rawBytes, encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !name.isEmpty {
+                return name
+            }
+            offset += 18
+        }
+        return nil
+    }
+
+    private nonisolated func reverseDnsName(ip: String) -> String? {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return nil }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getnameinfo(sa, socklen_t(MemoryLayout<sockaddr_in>.size), &host, socklen_t(host.count), nil, 0, NI_NAMEREQD)
+            }
+        }
+        guard res == 0 else { return nil }
+        let resolved = String(cString: host)
+        return resolved.isEmpty ? nil : resolved
     }
 }
 

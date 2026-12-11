@@ -335,6 +335,42 @@ public partial class WebDAVClient
         }
     }
 
+    public async Task<List<FileItem>?> SearchAllFilesAsync(string query, string relativePath = "", CancellationToken ct = default)
+    {
+        var cleanQuery = (query ?? "").Trim();
+        if (string.IsNullOrEmpty(cleanQuery)) return new List<FileItem>();
+        var cleanPath = (relativePath ?? "").Trim().Trim('/', '.');
+
+        if (_config.Protocol == StorageProtocol.S3)
+        {
+            return await ListS3DirectoryAsync(relativePath, useDelimiter: false);
+        }
+
+        if (_config.Protocol == StorageProtocol.GoogleDrive)
+        {
+            if (!string.IsNullOrEmpty(cleanPath) && cleanPath != "root") return null;
+            var escaped = cleanQuery.Replace("\\", "\\\\").Replace("'", "\\'");
+            var gQuery = Uri.EscapeDataString($"name contains '{escaped}' and trashed = false");
+            var initial = $"https://www.googleapis.com/drive/v3/files?q={gQuery}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink)&pageSize=500&supportsAllDrives=true&includeItemsFromAllDrives=true";
+            return await FetchGoogleDrivePagesAsync(initial, ct);
+        }
+
+        if (_config.Protocol == StorageProtocol.OneDrive)
+        {
+            var escaped = cleanQuery.Replace("'", "''");
+            var encodedQuery = Uri.EscapeDataString(escaped);
+            var folder = string.IsNullOrEmpty(cleanPath) || cleanPath is "root" or "."
+                ? "root"
+                : cleanPath.Contains('/')
+                    ? "root:/" + string.Join("/", cleanPath.Split('/').Select(Uri.EscapeDataString)) + ":"
+                    : "items/" + Uri.EscapeDataString(cleanPath);
+            var initial = $"https://graph.microsoft.com/v1.0/me/drive/{folder}/search(q='{encodedQuery}')?$top=500";
+            return await FetchOneDrivePagesAsync(initial, ct);
+        }
+
+        return null;
+    }
+
     public async Task<List<FileItem>> ListDirectoryAsync(string relativePath)
     {
         if (_config.Protocol == StorageProtocol.S3) return await ListS3DirectoryAsync(relativePath);
@@ -830,15 +866,21 @@ public partial class WebDAVClient
         var parent = string.IsNullOrEmpty(clean) || clean == "." ? "root" : clean;
         var query = Uri.EscapeDataString($"'{parent.Replace("'", "\\'")}' in parents and trashed = false");
         var initial = $"https://www.googleapis.com/drive/v3/files?q={query}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink)&pageSize=1000&supportsAllDrives=true";
+        return await FetchGoogleDrivePagesAsync(initial);
+    }
+
+    private async Task<List<FileItem>> FetchGoogleDrivePagesAsync(string initial, CancellationToken ct = default)
+    {
         var result = new List<FileItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? token = null;
         do
         {
+            ct.ThrowIfCancellationRequested();
             var url = initial + (token == null ? "" : "&pageToken=" + Uri.EscapeDataString(token));
             using var response = await SendAuthorizedAsync(() => new HttpRequestMessage(HttpMethod.Get, url));
             response.EnsureSuccessStatusCode();
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             foreach (var file in document.RootElement.GetProperty("files").EnumerateArray())
             {
                 var size = file.TryGetProperty("size", out var value) && long.TryParse(value.ToString(), out var bytes) ? bytes : 0;
@@ -863,17 +905,22 @@ public partial class WebDAVClient
         var clean = (folderIdOrPath ?? "").Trim().Trim('/');
         var folder = string.IsNullOrEmpty(clean) || clean is "root" or "."
             ? "root" : clean.Contains('/') ? "root:/" + string.Join("/", clean.Split('/').Select(Uri.EscapeDataString)) + ":" : "items/" + Uri.EscapeDataString(clean);
-        string? url = $"https://graph.microsoft.com/v1.0/me/drive/{folder}/children?$top=1000";
+        return await FetchOneDrivePagesAsync($"https://graph.microsoft.com/v1.0/me/drive/{folder}/children?$top=1000");
+    }
+
+    private async Task<List<FileItem>> FetchOneDrivePagesAsync(string? url, CancellationToken ct = default)
+    {
         var result = new List<FileItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         while (!string.IsNullOrEmpty(url))
         {
+            ct.ThrowIfCancellationRequested();
             var uri = new Uri(url);
             if (uri.Scheme != "https" || uri.Host != "graph.microsoft.com" || !uri.IsDefaultPort || !seen.Add(url))
                 throw new InvalidOperationException("OneDrive geçersiz bir sonraki sayfa bağlantısı döndürdü.");
             using var response = await SendAuthorizedAsync(() => new HttpRequestMessage(HttpMethod.Get, uri));
             response.EnsureSuccessStatusCode();
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             foreach (var file in document.RootElement.GetProperty("value").EnumerateArray())
             {
                 var size = file.TryGetProperty("size", out var value) && long.TryParse(value.ToString(), out var bytes) ? bytes : 0;

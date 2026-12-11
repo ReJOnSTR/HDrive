@@ -35,7 +35,8 @@ for hdrive_arch in arm64 x86_64; do
 done
 xcrun lipo -create "$hdrive_output_dir/HDrive-arm64" "$hdrive_output_dir/HDrive-x86_64" \
   -output "$hdrive_app/Contents/MacOS/HDrive"
-xcrun lipo "$hdrive_app/Contents/MacOS/HDrive" -verify_arch arm64 x86_64
+xcrun lipo "$hdrive_app/Contents/MacOS/HDrive" -verify_arch arm64
+xcrun lipo "$hdrive_app/Contents/MacOS/HDrive" -verify_arch x86_64
 # Development builds use an explicit ad-hoc bundle signature. Distribution signing
 # and notarization are enforced separately for public release tags.
 hdrive_signing_stage="$(mktemp -d "${TMPDIR:-/tmp}/hdrive-build-sign.XXXXXX")"

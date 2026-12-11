@@ -632,6 +632,90 @@ public final class WebDAVClient: NSObject, URLSessionDelegate, URLSessionTaskDel
         task.resume()
     }
     
+    /// Sağlayıcının yerleşik arama API'si varsa (Google Drive, OneDrive, S3) tek istekte tüm alt klasörlerde arar.
+    /// Desteklemeyen protokoller (WebDAV/SMB/FTP) için `nil` döner.
+    public func searchAllFiles(query: String, at relativePath: String = "") async throws -> [RemoteFileItem]? {
+        let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuery.isEmpty else { return [] }
+        let cleanPath = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/. \t\n\r"))
+
+        switch config.storageProtocol {
+        case .googleDrive:
+            guard cleanPath.isEmpty || cleanPath == "root" else { return nil }
+            let escaped = cleanQuery
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            var url = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            url.queryItems = [
+                URLQueryItem(name: "q", value: "name contains '\(escaped)' and trashed = false"),
+                URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink)"),
+                URLQueryItem(name: "pageSize", value: "500"),
+                URLQueryItem(name: "supportsAllDrives", value: "true"),
+                URLQueryItem(name: "includeItemsFromAllDrives", value: "true")
+            ]
+            guard let initialURL = url.url else { return nil }
+            let rows = try await CloudPageLoader.fetch(initial: initialURL, provider: .google, requestData: authorizedData)
+            return rows.compactMap { row -> RemoteFileItem? in
+                guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+                let mime = row["mimeType"] as? String ?? ""
+                return RemoteFileItem(
+                    id: id,
+                    name: CloudFileNaming.exportName(name, mime: mime),
+                    href: id,
+                    isDirectory: mime == "application/vnd.google-apps.folder",
+                    size: Int64(row["size"] as? String ?? "0") ?? 0,
+                    modificationDate: CloudDate.parse(row["modifiedTime"] as? String ?? ""),
+                    contentType: mime,
+                    thumbnailURL: row["thumbnailLink"] as? String
+                )
+            }
+
+        case .oneDrive:
+            let escaped = cleanQuery.replacingOccurrences(of: "'", with: "''")
+            let encodedQuery = escaped.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? escaped
+            let urlStr: String
+            if cleanPath.isEmpty || cleanPath == "root" {
+                urlStr = "https://graph.microsoft.com/v1.0/me/drive/root/search(q='\(encodedQuery)')"
+            } else if cleanPath.contains("/") {
+                let encodedPath = cleanPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanPath
+                urlStr = "https://graph.microsoft.com/v1.0/me/drive/root:/\(encodedPath):/search(q='\(encodedQuery)')"
+            } else {
+                urlStr = "https://graph.microsoft.com/v1.0/me/drive/items/\(cleanPath)/search(q='\(encodedQuery)')"
+            }
+            guard let url = URL(string: urlStr) else { return nil }
+            let rows = try await CloudPageLoader.fetch(initial: url, provider: .oneDrive, requestData: authorizedData)
+            return rows.compactMap { row -> RemoteFileItem? in
+                guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+                return RemoteFileItem(
+                    id: id,
+                    name: name,
+                    href: id,
+                    isDirectory: row["folder"] != nil,
+                    size: (row["size"] as? NSNumber)?.int64Value ?? 0,
+                    modificationDate: CloudDate.parse(row["lastModifiedDateTime"] as? String ?? ""),
+                    contentType: (row["file"] as? [String: Any])?["mimeType"] as? String
+                )
+            }
+
+        case .s3:
+            let rows = try await s3Storage.listAll(relativePath)
+            return rows.map {
+                RemoteFileItem(
+                    id: $0.key,
+                    name: $0.key.trimmingCharacters(in: CharacterSet(charactersIn: "/")).components(separatedBy: "/").last ?? $0.key,
+                    href: $0.key,
+                    isDirectory: $0.isDirectory,
+                    size: $0.size,
+                    modificationDate: $0.modified,
+                    contentType: nil
+                )
+            }
+
+        default:
+            return nil
+        }
+    }
+
     /// Belirtilen klasördeki dosyaları ve alt klasörleri listeler
     public func listFiles(at relativePath: String = "", completion: @escaping (Result<[RemoteFileItem], Error>) -> Void) {
         if config.storageProtocol == .s3 {

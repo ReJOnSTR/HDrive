@@ -381,7 +381,9 @@ public struct MobileActivityHistoryView: View {
     @State private var filter: Filter = .all
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
-    @State private var confirmClear = false
+    @State private var previewURL: URL? = nil
+    @State private var isLoadingPreview: Bool = false
+    @State private var previewError: String? = nil
     @State private var cloudRecentUploads: [MobileActivityEntry] = []
     @State private var isLoadingCloudRecent: Bool = false
 
@@ -494,11 +496,6 @@ public struct MobileActivityHistoryView: View {
                             ForEach(section.entries) { entry in
                                 activityRow(entry)
                             }
-                            .onDelete { indexSet in
-                                for idx in indexSet {
-                                    store.remove(id: section.entries[idx].id)
-                                }
-                            }
                         }
                     }
                 }
@@ -527,17 +524,6 @@ public struct MobileActivityHistoryView: View {
             }
         }
         .toolbar {
-            if !store.entries.isEmpty {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Temizle") {
-                        confirmClear = true
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
-                }
-            }
-
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     isSearchVisible = true
@@ -566,13 +552,29 @@ public struct MobileActivityHistoryView: View {
                 .tint(.primary)
             }
         }
-        .alert("Geçmişi Temizle", isPresented: $confirmClear) {
-            Button("Tümünü Temizle", role: .destructive) {
-                store.clear()
+        .fullScreenCover(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
+            if let url = previewURL {
+                MobileFilePreviewCoverView(url: url, isScannedPreview: false, onClose: { previewURL = nil })
             }
-            Button("Vazgeç", role: .cancel) {}
+        }
+        .overlay {
+            if isLoadingPreview {
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Önizleme hazırlanıyor...").font(.caption)
+                    }
+                    .padding(18)
+                    .background(.regularMaterial)
+                    .cornerRadius(14)
+                }
+            }
+        }
+        .alert("Dosya Açılamadı", isPresented: Binding(get: { previewError != nil }, set: { if !$0 { previewError = nil } })) {
+            Button(L10n.text("Tamam")) { previewError = nil }
         } message: {
-            Text("Tüm geçmiş temizlensin mi?")
+            Text(previewError ?? "")
         }
     }
 
@@ -588,7 +590,7 @@ public struct MobileActivityHistoryView: View {
             contentType: nil
         )
         return Button {
-            store.open(entry)
+            openEntry(entry, isFolder: isFolder)
         } label: {
             HStack(spacing: 14) {
                 activityLeadingIcon(for: item, entry: entry)
@@ -618,25 +620,46 @@ public struct MobileActivityHistoryView: View {
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         .alignmentGuide(.listRowSeparatorLeading) { _ in -16 }
         .alignmentGuide(.listRowSeparatorTrailing) { d in d.width + 16 }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                store.remove(id: entry.id)
-            } label: {
-                Image(systemName: "trash")
-            }
-            .accessibilityLabel(L10n.text("Sil"))
-            .tint(.red)
-        }
         .contextMenu {
             Button {
-                store.open(entry)
+                openEntry(entry, isFolder: isFolder)
             } label: {
                 Label(isFolder ? "Klasörü Aç" : "Dosyayı Aç", systemImage: isFolder ? "folder" : "eye")
             }
-            Button(role: .destructive) {
-                store.remove(id: entry.id)
-            } label: {
-                Label("Geçmişten Kaldır", systemImage: "trash")
+        }
+    }
+
+    private func openEntry(_ entry: MobileActivityEntry, isFolder: Bool) {
+        if isFolder {
+            store.open(entry)
+            return
+        }
+        guard let remotePath = entry.remotePath, !remotePath.isEmpty else {
+            previewError = "Bu dosya için uzak yol bilgisi bulunamadı."
+            return
+        }
+        let server = CloudreveManager.shared.servers.first(where: { $0.id == entry.accountID && $0.isConnected })
+            ?? CloudreveManager.shared.servers.first(where: { $0.name == entry.subtitle && $0.isConnected })
+            ?? CloudreveManager.shared.activeServer
+        guard let server else {
+            previewError = "Bağlı bulut hesabı bulunamadı."
+            return
+        }
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("HDriveMobilePreviews", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let localURL = cacheDir.appendingPathComponent(entry.title)
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            previewURL = localURL
+            return
+        }
+        isLoadingPreview = true
+        let client = WebDAVClient(config: server)
+        client.downloadFile(href: remotePath, to: localURL, progress: { _ in }) { err in
+            isLoadingPreview = false
+            if let err = err {
+                previewError = err.localizedDescription
+            } else {
+                previewURL = localURL
             }
         }
     }

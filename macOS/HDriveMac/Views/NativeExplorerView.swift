@@ -593,8 +593,11 @@ public struct NativeExplorerView: View {
     // Depolama Kotası & Derin Arama (Deep Search)
     @State private var storageQuotas: [UUID: StorageQuota] = [:]
     @State private var isDeepSearchEnabled: Bool = false
+    @State private var explicitLocalFolderSearch: Bool = false
     @State private var deepSearchResults: [RemoteFileItem] = []
     @State private var isDeepSearching: Bool = false
+    @State private var searchRestoreStack: [(historyIndex: Int, query: String, results: [RemoteFileItem], wasDeep: Bool)] = []
+    @State private var suppressNextSearchTrigger: Bool = false
     
     private var activeTabServer: CloudreveServerConfig? {
         if let curTab = tabs.first(where: { $0.id == activeTabID }),
@@ -817,7 +820,22 @@ public struct NativeExplorerView: View {
     }
     
     private func handleSearchTextChange(_ newQuery: String) {
-        if isDeepSearchEnabled {
+        if suppressNextSearchTrigger {
+            suppressNextSearchTrigger = false
+            return
+        }
+        let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            searchTask?.cancel()
+            searchGeneration = UUID()
+            isDeepSearching = false
+            deepSearchResults = []
+            explicitLocalFolderSearch = false
+            isDeepSearchEnabled = false
+            return
+        }
+        if !explicitLocalFolderSearch {
+            isDeepSearchEnabled = true
             performDeepSearch(query: newQuery)
         }
     }
@@ -1474,9 +1492,9 @@ public struct NativeExplorerView: View {
                     }
                 }
                 
-                let isSearchActive = NativeExplorerView.isSearchActiveGlobal || isSearchFocused || hasSearchText || toolbarIsEditingSearch
+                let isSearchActive = NativeExplorerView.isSearchActiveGlobal || isSearchFocused || toolbarIsEditingSearch
                 
-                if isSearchActive {
+                if isSearchActive && !hasSearchText {
                     let hitView = win.contentView?.superview?.hitTest(event.locationInWindow)
                     var clickInSearch = false
                     var cur = hitView
@@ -1493,7 +1511,7 @@ public struct NativeExplorerView: View {
                         cur = v.superview
                     }
                     
-                    // Arama alanının dışına tıklandıysa aramadan çık, çubuğu eski boyutuna küçült ve odağı kaldır
+                    // Arama metni boşken arama alanının dışına tıklandıysa boş arama çubuğunu küçült
                     if !clickInSearch {
                         NativeExplorerView.isSearchActiveGlobal = false
                         DispatchQueue.main.async {
@@ -2097,6 +2115,7 @@ public struct NativeExplorerView: View {
                         .foregroundColor(.secondary)
                     
                     Button(action: {
+                        explicitLocalFolderSearch = true
                         isDeepSearchEnabled = false
                         searchTask?.cancel(); searchGeneration = UUID(); isDeepSearching = false; searchError = nil
                     }) {
@@ -2110,6 +2129,7 @@ public struct NativeExplorerView: View {
                     .buttonStyle(.plain)
                     
                     Button(action: {
+                        explicitLocalFolderSearch = false
                         isDeepSearchEnabled = true
                         performDeepSearch(query: searchText)
                     }) {
@@ -3364,29 +3384,55 @@ public struct NativeExplorerView: View {
     private func performDeepSearch(query: String) {
         searchTask?.cancel()
         let generation = UUID(); searchGeneration = generation
-        guard let server = manager.activeServer else { deepSearchResults = []; return }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let server = manager.activeServer else {
+            deepSearchResults = []
+            isDeepSearching = false
+            return
+        }
         let start = currentPath, tab = activeTabID
         let identity = OfflineStore.identity(server)
-        isDeepSearching = true; searchError = nil; deepSearchResults = []
+        isDeepSearching = true; searchError = nil
         let client = WebDAVClient(config: server)
         searchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
             @MainActor func isCurrent() -> Bool {
                 searchGeneration == generation && currentPath == start && activeTabID == tab &&
                 manager.activeServer.map { OfflineStore.identity($0) == identity } == true
             }
             defer { if isCurrent() { isDeepSearching = false } }
+
+            @Sendable func filterMatches(_ items: [RemoteFileItem]) -> [RemoteFileItem] {
+                var seen = Set<String>()
+                var out: [RemoteFileItem] = []
+                for item in items where item.name.matchesSearchQuery(trimmed) {
+                    if seen.insert(item.id).inserted {
+                        out.append(item)
+                        if out.count >= 250 { break }
+                    }
+                }
+                return out
+            }
+
             do {
+                if let nativeItems = try await client.searchAllFiles(query: trimmed, at: start) {
+                    guard isCurrent() else { return }
+                    deepSearchResults = filterMatches(nativeItems)
+                    return
+                }
                 let result = try await withTaskCancellationHandler {
-                    try await ExplorerSearch.scan(start: start, config: server, list: { path in
+                    try await ExplorerSearch.scanParallel(start: start, config: server, list: { path in
                         try await withCheckedThrowingContinuation { continuation in
                             client.listFiles(at: path) { continuation.resume(with: $0) }
                         }
                     }, onPage: { items in
-                        await MainActor.run { if isCurrent() { deepSearchResults = items } }
+                        let filtered = filterMatches(items)
+                        await MainActor.run { if isCurrent() { deepSearchResults = filtered } }
                     })
                 } onCancel: { client.cancelActiveTransfers() }
                 guard isCurrent() else { return }
-                deepSearchResults = result.files
+                deepSearchResults = filterMatches(result.files)
                 if !result.errors.isEmpty { searchError = "\(result.errors.count) klasör okunamadı. Erişim izinlerini kontrol edin." }
             } catch { if isCurrent() && !Task.isCancelled { searchError = error.localizedDescription } }
         }
@@ -3513,6 +3559,11 @@ public struct NativeExplorerView: View {
 
     private func navigateTo(_ path: String) {
         activeSidebarViewMode = .normal
+        let activeQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !activeQuery.isEmpty || isSearchPresented {
+            searchRestoreStack.append((historyIndex: historyIndex, query: searchText, results: deepSearchResults, wasDeep: isDeepSearchEnabled))
+            suppressNextSearchTrigger = true
+        }
         exitSearch()
         currentPath = path
         if historyIndex < pathHistory.count - 1 {
@@ -3525,6 +3576,7 @@ public struct NativeExplorerView: View {
     }
     
     private func navigateToRoot() {
+        searchRestoreStack.removeAll()
         navigateTo("")
     }
     
@@ -3538,6 +3590,15 @@ public struct NativeExplorerView: View {
             currentPath = pathHistory[historyIndex]
             saveCurrentTabState()
             loadDirectory(at: currentPath)
+            if let saved = searchRestoreStack.last, saved.historyIndex == historyIndex {
+                searchRestoreStack.removeLast()
+                suppressNextSearchTrigger = true
+                searchText = saved.query
+                deepSearchResults = saved.results
+                isDeepSearchEnabled = saved.wasDeep
+                isSearchPresented = true
+                isDeepSearching = false
+            }
         }
     }
     

@@ -70,6 +70,12 @@ public final class S3Storage {
         return try await entries(prefix: prefix, delimiter: "/").filter { $0.key != prefix }
     }
 
+    public func listAll(_ path: String) async throws -> [S3Entry] {
+        let path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let prefix = path.isEmpty ? "" : path + "/"
+        return try await entries(prefix: prefix, delimiter: nil).filter { $0.key != prefix }
+    }
+
     public func download(_ key: String, to destination: URL) async throws {
         let (temporary, response) = try await session.download(for: request(method: "GET", key: key))
         try SafeFileStorage.install(download: temporary, destination: destination, response: response)

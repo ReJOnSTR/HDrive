@@ -35,6 +35,10 @@ public sealed partial class MainWindow : Window
     private string _currentPath = "";
     private CancellationTokenSource? _searchCancellation;
     private List<FileItem>? _deepSearchItems;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime CachedAt, List<FileItem> Items)> _folderSearchCache = new();
+    private readonly Stack<(int HistoryIndex, string Query, List<FileItem>? DeepItems)> _searchRestoreStack = new();
+    private (int HistoryIndex, string Query, List<FileItem>? DeepItems)? _pendingSearchRestore;
+    private bool _suppressNextSearchTrigger;
     private readonly List<string> _history = new();
     private int _historyIndex = -1;
 
@@ -516,6 +520,14 @@ public sealed partial class MainWindow : Window
     private async void NavigateToPath(string path, bool addToHistory = true)
     {
         _currentSidebarTag = "cloud";
+        if (addToHistory && SearchBox != null && !string.IsNullOrWhiteSpace(SearchBox.Text))
+        {
+            _searchRestoreStack.Push((_historyIndex, SearchBox.Text, _deepSearchItems));
+            _suppressNextSearchTrigger = true;
+            _searchCancellation?.Cancel();
+            _deepSearchItems = null;
+            SearchBox.Text = "";
+        }
         _currentPath = path;
 
         if (addToHistory)
@@ -549,6 +561,14 @@ public sealed partial class MainWindow : Window
         UpdateNavigationButtons();
         UpdateBreadcrumbs(path);
         await LoadDirectoryAsync(path);
+        if (_pendingSearchRestore is { } restore && restore.HistoryIndex == _historyIndex)
+        {
+            _pendingSearchRestore = null;
+            _suppressNextSearchTrigger = true;
+            _deepSearchItems = restore.DeepItems;
+            if (SearchBox != null) SearchBox.Text = restore.Query;
+            ApplySearchFilter(restore.Query);
+        }
     }
 
     private void UpdateNavigationButtons()
@@ -999,6 +1019,10 @@ public sealed partial class MainWindow : Window
         if (_historyIndex > 0)
         {
             _historyIndex--;
+            if (_searchRestoreStack.Count > 0 && _searchRestoreStack.Peek().HistoryIndex == _historyIndex)
+            {
+                _pendingSearchRestore = _searchRestoreStack.Pop();
+            }
             NavigateToPath(_history[_historyIndex], addToHistory: false);
         }
     }
@@ -1889,9 +1913,18 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
+        if (_suppressNextSearchTrigger)
+        {
+            _suppressNextSearchTrigger = false;
+            return;
+        }
         _searchCancellation?.Cancel();
         _deepSearchItems = null;
         ApplySearchFilter(sender.Text);
+        if (!string.IsNullOrWhiteSpace(sender.Text))
+        {
+            _ = PerformDeepSearchAsync(sender.Text);
+        }
     }
 
     private void SearchBox_LostFocus(object sender, RoutedEventArgs e)
@@ -4111,36 +4144,123 @@ public sealed partial class MainWindow : Window
     {
         _searchCancellation?.Cancel();
         var cancellation = _searchCancellation = new CancellationTokenSource();
+        var trimmed = (query ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed)) return;
         var config = CloudreveManager.Instance.ActiveServer;
         if (config == null) return;
         var session = ++_loadSessionId;
         var startPath = _currentPath;
         LoadingRing.IsActive = true;
-        _deepSearchItems = new List<FileItem>();
+        var matched = new List<FileItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var errors = new List<string>();
         var client = new WebDAVClient(config);
-        var pending = new Queue<string>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        pending.Enqueue(startPath);
+
+        void CollectMatches(IEnumerable<FileItem> items)
+        {
+            foreach (var item in items)
+            {
+                if (matched.Count >= 250) break;
+                if (item.Name.Contains(trimmed, StringComparison.CurrentCultureIgnoreCase) && seen.Add(item.Path))
+                {
+                    matched.Add(item);
+                }
+            }
+        }
+
         try
         {
-            while (pending.Count > 0)
+            await Task.Delay(250, cancellation.Token);
+            if (session != _loadSessionId || config.Id != CloudreveManager.Instance.ActiveServer?.Id) return;
+
+            var nativeItems = await client.SearchAllFilesAsync(trimmed, startPath, cancellation.Token);
+            if (nativeItems != null)
+            {
+                if (session != _loadSessionId || config.Id != CloudreveManager.Instance.ActiveServer?.Id) return;
+                CollectMatches(nativeItems);
+                _deepSearchItems = matched;
+                ApplySearchFilter(trimmed);
+                ItemCountText.Text = $"{_items.Count} sonuç";
+                return;
+            }
+
+            var pending = new Queue<string>();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            pending.Enqueue(startPath);
+            const int maxFolders = 200;
+            const int maxConcurrency = 8;
+            var cacheTtl = TimeSpan.FromSeconds(120);
+            var lastPublish = DateTime.UtcNow;
+            var lastPublishedCount = 0;
+
+            while (pending.Count > 0 && visited.Count < maxFolders && matched.Count < 250)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                var path = pending.Dequeue();
-                if (!visited.Add(path)) continue;
-                try
+                var batch = new List<(string Path, string CacheKey)>();
+                while (batch.Count < maxConcurrency && pending.Count > 0 && visited.Count < maxFolders)
                 {
-                    var entries = await client.ListDirectoryAsync(path).WaitAsync(cancellation.Token);
-                    if (session != _loadSessionId || config.Id != CloudreveManager.Instance.ActiveServer?.Id) return;
-                    _deepSearchItems.AddRange(entries);
-                    foreach (var folder in entries.Where(i => i.IsDirectory)) pending.Enqueue(folder.Path);
-                    ApplySearchFilter(query);
+                    var path = pending.Dequeue();
+                    if (visited.Add(path))
+                    {
+                        batch.Add((path, $"{config.Id}::{path}"));
+                    }
+                }
+                if (batch.Count == 0) break;
+
+                var tasks = batch.Select(async b =>
+                {
+                    if (_folderSearchCache.TryGetValue(b.CacheKey, out var cached) && (DateTime.UtcNow - cached.CachedAt) < cacheTtl)
+                    {
+                        return (b.Path, b.CacheKey, Items: (List<FileItem>?)cached.Items, Error: (Exception?)null, FromCache: true);
+                    }
+                    try
+                    {
+                        var entries = await client.ListDirectoryAsync(b.Path).WaitAsync(cancellation.Token);
+                        return (b.Path, b.CacheKey, Items: (List<FileItem>?)entries, Error: (Exception?)null, FromCache: false);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        return (b.Path, b.CacheKey, Items: (List<FileItem>?)null, Error: (Exception?)ex, FromCache: false);
+                    }
+                });
+
+                var results = await Task.WhenAll(tasks);
+                if (session != _loadSessionId || config.Id != CloudreveManager.Instance.ActiveServer?.Id) return;
+
+                foreach (var res in results)
+                {
+                    if (res.Items != null)
+                    {
+                        if (!res.FromCache) _folderSearchCache[res.CacheKey] = (DateTime.UtcNow, res.Items);
+                        CollectMatches(res.Items);
+                        if (visited.Count + pending.Count < maxFolders * 2)
+                        {
+                            foreach (var folder in res.Items.Where(i => i.IsDirectory))
+                            {
+                                pending.Enqueue(folder.Path);
+                            }
+                        }
+                    }
+                    else if (res.Error != null)
+                    {
+                        errors.Add(res.Path + ": " + res.Error.Message);
+                    }
+                }
+
+                var now = DateTime.UtcNow;
+                if (matched.Count > lastPublishedCount && (now - lastPublish).TotalMilliseconds >= 350)
+                {
+                    lastPublish = now;
+                    lastPublishedCount = matched.Count;
+                    _deepSearchItems = new List<FileItem>(matched);
+                    ApplySearchFilter(trimmed);
                     ItemCountText.Text = $"{_items.Count} sonuç · {visited.Count} klasör tarandı";
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception error) { errors.Add(path + ": " + error.Message); }
             }
+
+            _deepSearchItems = new List<FileItem>(matched);
+            ApplySearchFilter(trimmed);
             ItemCountText.Text = $"{_items.Count} sonuç" + (errors.Count > 0 ? $" · {errors.Count} klasör okunamadı" : "");
         }
         catch (OperationCanceledException) { }

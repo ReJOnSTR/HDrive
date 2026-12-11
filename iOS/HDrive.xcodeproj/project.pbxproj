@@ -452,7 +452,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.14;
+				MARKETING_VERSION = 1.4.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -477,7 +477,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.14;
+				MARKETING_VERSION = 1.4.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -500,7 +500,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.14;
+				MARKETING_VERSION = 1.4.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -523,7 +523,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.14;
+				MARKETING_VERSION = 1.4.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.halilsak.HDrive.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
