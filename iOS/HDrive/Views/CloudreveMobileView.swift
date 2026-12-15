@@ -32,13 +32,12 @@ public struct CloudreveMobileView: View {
     
     @State private var isConfiguring = false
     @State private var isCreatingNewAccount = false
-    @State private var showFolderSync = false
     @State private var showBatchRename = false
     @State private var showMove = false
     @State private var previewURL: URL? = nil
     @State private var isLoadingPreview = false
-    @State private var shareLinks: [URL] = []
-    @State private var showBulkShare = false
+    @State private var loadingOverlayText: String = "Önizleme hazırlanıyor..."
+    @State private var sharePayload: SharePayload?
     @State private var showCloudManagement = false
     @State private var cloudActionConfig: CloudreveServerConfig?
     @State private var cloudActionFile: RemoteFileItem?
@@ -246,9 +245,8 @@ public struct CloudreveMobileView: View {
                 }
             }
         }
-        .sheet(isPresented: $showBulkShare) { ShareSheet(activityItems: shareLinks) }
-        .sheet(isPresented: $showFolderSync) {
-            if let account = manager.activeServer { FolderSyncView(config: account, remoteRoot: currentPath) }
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(activityItems: payload.items)
         }
         .sheet(isPresented: $showCloudManagement) {
             if let account = cloudActionConfig {
@@ -315,7 +313,7 @@ public struct CloudreveMobileView: View {
                         Color.black.opacity(0.25).ignoresSafeArea()
                         VStack(spacing: 10) {
                             ProgressView()
-                            Text("Önizleme hazırlanıyor...").font(.caption)
+                            Text(loadingOverlayText).font(.caption)
                         }
                         .padding(18)
                         .background(.regularMaterial)
@@ -521,7 +519,6 @@ public struct CloudreveMobileView: View {
                                 foldersFirst.toggle()
                                 saveSortForCurrentFolder()
                             },
-                            onFolderSync: { showFolderSync = true },
                             onGoogleTrash: { presentCloudAction(nil, mode: .trash) },
                             onSelectAllClouds: {
                                 showFavoritesOnly = false
@@ -558,17 +555,27 @@ public struct CloudreveMobileView: View {
                 if selecting {
                     ToolbarItem(placement: .bottomBar) {
                         HStack(spacing: 24) {
-                            Button { downloadSelected() } label: {
-                                Image(systemName: "arrow.down.circle")
+                            Button { shareSelected() } label: {
+                                Image(systemName: "square.and.arrow.up")
                             }
+                            .accessibilityLabel(L10n.text("Paylaş"))
                             .disabled(selectedIDs.isEmpty)
 
                             Button { showMove = true } label: {
                                 Image(systemName: "folder")
                             }
+                            .accessibilityLabel(L10n.text("Taşı"))
                             .disabled(selectedIDs.isEmpty)
 
                             Menu {
+                                Button { shareSelected() } label: {
+                                    Label(L10n.text("Paylaş"), systemImage: "square.and.arrow.up")
+                                }
+                                if canShareSelectedCloudLinks {
+                                    Button { shareSelectedLinks() } label: {
+                                        Label(L10n.text("Paylaşım Bağlantısı"), systemImage: "link")
+                                    }
+                                }
                                 if selectedIDs.count > 1 {
                                     Button { showBatchRename = true } label: {
                                         Label("Toplu Adlandır", systemImage: "pencil.and.list.clipboard")
@@ -577,16 +584,12 @@ public struct CloudreveMobileView: View {
                                 Button { archiveSelectedAsZip() } label: {
                                     Label("ZIP Olarak Arşivle", systemImage: "doc.zipper")
                                 }
-                                if manager.activeServer?.storageProtocol == .googleDrive || manager.activeServer?.storageProtocol == .oneDrive {
-                                    Button { shareSelected() } label: {
-                                        Label(L10n.text("Paylaş"), systemImage: "square.and.arrow.up")
-                                    }
-                                }
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
                             .disabled(selectedIDs.isEmpty)
                         }
+                        .fixedSize()
                         .padding(.horizontal, 8)
                     }
 
@@ -609,7 +612,7 @@ public struct CloudreveMobileView: View {
 
                     ToolbarItem(placement: .bottomBar) {
                         Button(role: .destructive) {
-                            pendingDeletion = remoteFiles.filter { selectedIDs.contains($0.id) }
+                            pendingDeletion = selectedRemoteFiles
                             showDeleteConfirmation = true
                         } label: {
                             Image(systemName: "trash")
@@ -1278,7 +1281,7 @@ public struct CloudreveMobileView: View {
                                 Label("Taşı...", systemImage: "folder.badge.gearshape")
                             }
 
-                            if let account = manager.activeServer, account.storageProtocol == .googleDrive || account.storageProtocol == .oneDrive {
+                            if let account = server(for: file), account.storageProtocol == .googleDrive || account.storageProtocol == .oneDrive {
                                 Divider()
                                 Button { presentCloudAction(file, mode: .sharing) } label: {
                                     Label(L10n.text("Paylaşım Bağlantısı..."), systemImage: "link")
@@ -1293,6 +1296,9 @@ public struct CloudreveMobileView: View {
                             Divider()
 
                             if !file.isDirectory {
+                                Button { shareFiles([file]) } label: {
+                                    Label(L10n.text("Paylaş"), systemImage: "square.and.arrow.up")
+                                }
                                 Button { downloadFiles([file]) } label: {
                                     Label(L10n.text("Çevrimdışı Kaydet"), systemImage: "arrow.down.circle")
                                 }
@@ -1362,35 +1368,190 @@ public struct CloudreveMobileView: View {
     }
 
     // MARK: - İşlemler
+    private var selectedRemoteFiles: [RemoteFileItem] {
+        sortedRemoteFiles.filter { selectedIDs.contains($0.id) }
+    }
+
+    private func server(for file: RemoteFileItem) -> CloudreveServerConfig? {
+        fileAccountMap[file.id] ?? manager.activeServer
+    }
+
+    private var canShareSelectedCloudLinks: Bool {
+        let targets = selectedRemoteFiles
+        if targets.isEmpty {
+            let proto = manager.activeServer?.storageProtocol
+            return proto == .googleDrive || proto == .oneDrive
+        }
+        return targets.contains { file in
+            let proto = server(for: file)?.storageProtocol
+            return proto == .googleDrive || proto == .oneDrive
+        }
+    }
+
     private func shareSelected() {
-        guard let account = manager.activeServer else { return }
-        let files = remoteFiles.filter { selectedIDs.contains($0.id) }
-        Task {
-            var links: [URL] = [], errors: [String] = []
-            let client = WebDAVClient(config: account)
-            for file in files {
-                do { links.append(try await client.readOnlyLink(href: file.href)) }
-                catch { errors.append(file.name + ": " + error.localizedDescription) }
+        shareFiles(selectedRemoteFiles)
+    }
+
+    private func shareFiles(_ files: [RemoteFileItem]) {
+        guard !files.isEmpty else { return }
+        let regularFiles = files.filter { !$0.isDirectory }
+        if regularFiles.isEmpty {
+            let allCloudLinkable = files.allSatisfy { file in
+                let proto = server(for: file)?.storageProtocol
+                return proto == .googleDrive || proto == .oneDrive
             }
-            let values = links, message = errors.joined(separator: "\n")
-            await MainActor.run {
-                if !message.isEmpty { operationError = message }
-                else {
-                    shareLinks = values
-                    showBulkShare = !values.isEmpty
-                    if !values.isEmpty {
-                        for file in files {
-                            MobileActivityStore.shared.record(
-                                title: file.name,
-                                subtitle: account.name,
-                                kind: .shared,
-                                accountID: account.id,
-                                remotePath: file.href,
-                                folderPath: currentPath,
-                                isDirectory: file.isDirectory
-                            )
+            if allCloudLinkable {
+                shareLinks(for: files)
+            } else {
+                operationError = "Klasör doğrudan paylaşılamaz. Paylaşmak için dosya seçin."
+            }
+            return
+        }
+
+        let pairs: [(RemoteFileItem, CloudreveServerConfig?)] = regularFiles.map { ($0, server(for: $0)) }
+        let folderPath = currentPath
+        loadingOverlayText = "Paylaşım hazırlanıyor..."
+        isLoadingPreview = true
+
+        Task {
+            let fm = FileManager.default
+            let tmpRoot = fm.temporaryDirectory.appendingPathComponent("HDriveMobileShare", isDirectory: true)
+            try? fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+            if let oldSessions = try? fm.contentsOfDirectory(at: tmpRoot, includingPropertiesForKeys: [.creationDateKey], options: []) {
+                let cutoff = Date().addingTimeInterval(-3600)
+                for entry in oldSessions {
+                    let created = (try? entry.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? cutoff
+                    if created < cutoff {
+                        try? fm.removeItem(at: entry)
+                    }
+                }
+            }
+            let sessionDir = tmpRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try? fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+
+            var downloadedURLs: [URL] = []
+            var sharedPairs: [(RemoteFileItem, CloudreveServerConfig)] = []
+            var errors: [String] = []
+
+            for (file, account) in pairs {
+                guard let account else {
+                    errors.append("\(file.name): Hesap bulunamadı.")
+                    continue
+                }
+                let localURL = Self.uniqueLocalURL(in: sessionDir, fileName: file.name)
+                let client = WebDAVClient(config: account)
+                do {
+                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                        client.downloadFile(href: file.href, to: localURL, progress: { _ in }) { err in
+                            if let err { cont.resume(throwing: err) } else { cont.resume() }
                         }
                     }
+                    downloadedURLs.append(localURL)
+                    sharedPairs.append((file, account))
+                } catch {
+                    errors.append("\(file.name): \(error.localizedDescription)")
+                }
+            }
+
+            let finalURLs = downloadedURLs
+            let finalShared = sharedPairs
+            let message = errors.joined(separator: "\n")
+            await MainActor.run {
+                isLoadingPreview = false
+                if !finalURLs.isEmpty {
+                    for (file, account) in finalShared {
+                        MobileActivityStore.shared.record(
+                            title: file.name,
+                            subtitle: account.name,
+                            kind: .shared,
+                            accountID: account.id,
+                            remotePath: file.href,
+                            folderPath: folderPath,
+                            isDirectory: file.isDirectory
+                        )
+                    }
+                    sharePayload = SharePayload(items: finalURLs)
+                } else {
+                    operationError = message.isEmpty ? "Paylaşılacak dosya hazırlanamadı." : message
+                }
+            }
+        }
+    }
+
+    private static func uniqueLocalURL(in directory: URL, fileName: String) -> URL {
+        let fm = FileManager.default
+        let safeName = (fileName as NSString).lastPathComponent
+        let baseName = safeName.isEmpty ? "dosya" : safeName
+        var candidate = directory.appendingPathComponent(baseName)
+        if !fm.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        let ns = baseName as NSString
+        let ext = ns.pathExtension
+        let stem = ns.deletingPathExtension
+        var index = 2
+        while fm.fileExists(atPath: candidate.path) {
+            let nextName = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
+            candidate = directory.appendingPathComponent(nextName)
+            index += 1
+        }
+        return candidate
+    }
+
+    private func shareSelectedLinks() {
+        shareLinks(for: selectedRemoteFiles)
+    }
+
+    private func shareLinks(for files: [RemoteFileItem]) {
+        guard !files.isEmpty else { return }
+        let pairs: [(RemoteFileItem, CloudreveServerConfig?)] = files.map { ($0, server(for: $0)) }
+        let folderPath = currentPath
+        loadingOverlayText = "Paylaşım bağlantısı hazırlanıyor..."
+        isLoadingPreview = true
+
+        Task {
+            var links: [URL] = []
+            var sharedPairs: [(RemoteFileItem, CloudreveServerConfig)] = []
+            var errors: [String] = []
+
+            for (file, account) in pairs {
+                guard let account else {
+                    errors.append("\(file.name): Hesap bulunamadı.")
+                    continue
+                }
+                guard account.storageProtocol == .googleDrive || account.storageProtocol == .oneDrive else {
+                    errors.append("\(file.name): Bu sağlayıcı bağlantı paylaşımını desteklemiyor.")
+                    continue
+                }
+                let client = WebDAVClient(config: account)
+                do {
+                    links.append(try await client.readOnlyLink(href: file.href))
+                    sharedPairs.append((file, account))
+                } catch {
+                    errors.append("\(file.name): \(error.localizedDescription)")
+                }
+            }
+
+            let values = links
+            let finalShared = sharedPairs
+            let message = errors.joined(separator: "\n")
+            await MainActor.run {
+                isLoadingPreview = false
+                if !values.isEmpty {
+                    for (file, account) in finalShared {
+                        MobileActivityStore.shared.record(
+                            title: file.name,
+                            subtitle: account.name,
+                            kind: .shared,
+                            accountID: account.id,
+                            remotePath: file.href,
+                            folderPath: folderPath,
+                            isDirectory: file.isDirectory
+                        )
+                    }
+                    sharePayload = SharePayload(items: values)
+                } else {
+                    operationError = message.isEmpty ? "Paylaşım bağlantısı oluşturulamadı." : message
                 }
             }
         }
@@ -1643,6 +1804,7 @@ public struct CloudreveMobileView: View {
             previewURL = localURL
             return
         }
+        loadingOverlayText = "Önizleme hazırlanıyor..."
         isLoadingPreview = true
         let client = WebDAVClient(config: server)
         client.downloadFile(href: file.href, to: localURL, progress: { _ in }) { err in
@@ -1656,7 +1818,10 @@ public struct CloudreveMobileView: View {
     }
 
     private func presentCloudAction(_ file: RemoteFileItem?, mode: CloudManagementView.Mode) {
-        cloudActionConfig = manager.activeServer; cloudActionFile = file; cloudActionMode = mode; showCloudManagement = true
+        cloudActionConfig = file.flatMap { server(for: $0) } ?? manager.activeServer
+        cloudActionFile = file
+        cloudActionMode = mode
+        showCloudManagement = true
     }
 
     private func loadConfig() {
@@ -1972,7 +2137,6 @@ public struct CloudreveMobileView: View {
         }
     }
 
-    private func downloadSelected() { downloadFiles(remoteFiles.filter { selectedIDs.contains($0.id) }) }
     private func downloadFiles(_ files: [RemoteFileItem]) {
         guard let server = manager.activeServer else { return }
         let client = WebDAVClient(config: server)
@@ -2154,6 +2318,7 @@ public struct CloudreveMobileView: View {
             : "Arsiv-\(Int(Date().timeIntervalSince1970)).zip"
         let client = WebDAVClient(config: server)
         let targetFolder = currentPath
+        loadingOverlayText = "ZIP hazırlanıyor..."
         isLoadingPreview = true
         Task {
             do {
@@ -2199,6 +2364,7 @@ public struct CloudreveMobileView: View {
         guard let server = manager.activeServer else { return }
         let client = WebDAVClient(config: server)
         let targetFolder = currentPath
+        loadingOverlayText = "ZIP çıkarılıyor..."
         isLoadingPreview = true
         Task {
             do {
@@ -3282,7 +3448,6 @@ private struct CloudMoreMenuButton: UIViewRepresentable {
     let onChangeSortField: (FileSortField) -> Void
     let onToggleAscending: (Bool) -> Void
     let onToggleFoldersFirst: () -> Void
-    let onFolderSync: () -> Void
     let onGoogleTrash: () -> Void
     let onSelectAllClouds: () -> Void
     let onSelectFavorites: () -> Void
@@ -3348,18 +3513,6 @@ private struct CloudMoreMenuButton: UIViewRepresentable {
         let sortExtraMenu = UIMenu(title: "", options: .displayInline, children: [foldersAction])
         let sortMenu = UIMenu(title: "Sırala", image: UIImage(systemName: "arrow.up.arrow.down"), children: [sortFieldMenu, sortDirMenu, sortExtraMenu])
 
-        var syncItems: [UIMenuElement] = [
-            UIAction(title: "Bu Klasörü Eşitle", image: UIImage(systemName: "arrow.triangle.2.circlepath")) { _ in
-                onFolderSync()
-            }
-        ]
-        if isGoogleDrive {
-            syncItems.append(UIAction(title: L10n.text("Google Drive Çöp Kutusu"), image: UIImage(systemName: "trash")) { _ in
-                onGoogleTrash()
-            })
-        }
-        let syncGroup = UIMenu(title: "", options: .displayInline, children: syncItems)
-
         var switcherItems: [UIMenuElement] = []
         if connectedServers.count > 1 {
             switcherItems.append(UIAction(
@@ -3404,7 +3557,18 @@ private struct CloudMoreMenuButton: UIViewRepresentable {
             }
         ])
 
-        return UIMenu(title: "", children: [selectAction, sortMenu, syncGroup, switcherMenu, settingsGroup])
+        var menuChildren: [UIMenuElement] = [selectAction, sortMenu]
+        if isGoogleDrive {
+            let trashGroup = UIMenu(title: "", options: .displayInline, children: [
+                UIAction(title: L10n.text("Google Drive Çöp Kutusu"), image: UIImage(systemName: "trash")) { _ in
+                    onGoogleTrash()
+                }
+            ])
+            menuChildren.append(trashGroup)
+        }
+        menuChildren.append(contentsOf: [switcherMenu, settingsGroup])
+
+        return UIMenu(title: "", children: menuChildren)
     }
 }
 

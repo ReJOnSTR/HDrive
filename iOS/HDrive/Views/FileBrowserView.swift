@@ -37,8 +37,7 @@ public struct FileBrowserView: View {
     @State private var pendingDeletion: [URL] = []
     @State private var showDeleteConfirmation = false
     @State private var showTrash = false
-    @State private var shareURLs: [URL] = []
-    @State private var showBulkShare = false
+    @State private var bulkSharePayload: SharePayload?
     @State private var showMove = false
     @State private var importQueue: [URL] = []
     @State private var showCollision = false
@@ -178,7 +177,9 @@ public struct FileBrowserView: View {
                 if !errors.isEmpty { errorMessage = errors.joined(separator: "\n") }
             }
         }
-        .sheet(isPresented: $showBulkShare) { ShareSheet(activityItems: shareURLs) }
+        .sheet(item: $bulkSharePayload) { payload in
+            ShareSheet(activityItems: payload.items)
+        }
         .sheet(isPresented: $showTrash, onDismiss: loadFiles) { LocalTrashView() }
         .alert("İşlem tamamlanamadı", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(L10n.text("Tamam")) { errorMessage = nil }
@@ -200,7 +201,10 @@ public struct FileBrowserView: View {
                     Text("\(selection.count) seçili").font(.caption)
                     Spacer()
                     Button("Taşı") { showMove = true }.disabled(selection.isEmpty)
-                    Button { shareURLs = Array(selection); showBulkShare = true } label: { Label(L10n.text("Paylaş"), systemImage: "square.and.arrow.up") }.disabled(selection.isEmpty)
+                    Button {
+                        let urls = Array(selection)
+                        if !urls.isEmpty { bulkSharePayload = SharePayload(items: urls) }
+                    } label: { Label(L10n.text("Paylaş"), systemImage: "square.and.arrow.up") }.disabled(selection.isEmpty)
                     Button(role: .destructive) { pendingDeletion = Array(selection); showDeleteConfirmation = true } label: { Label(L10n.text("Sil"), systemImage: "trash") }.disabled(selection.isEmpty)
                 }.padding().background(.regularMaterial)
             } else if !lastTrashEntries.isEmpty {
@@ -536,6 +540,11 @@ public struct FileBrowserView: View {
 }
 
 // MARK: - Paylaşım Sayfası (UIActivityViewController)
+struct SharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
 struct ShareSheet: UIViewControllerRepresentable {
     let activityItems: [Any]
     
